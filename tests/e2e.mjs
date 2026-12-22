@@ -83,7 +83,8 @@ async function setTime(page, t) { if (await page.isHidden('#fTime')) await page.
   const s = await state(page);
   assert.equal(s.bookings.length, JSON.parse(backup).bookings.length, 'bookings kept');
   assert.equal(s.pilot, undefined);
-  assert.equal(await page.isVisible('#pilotHome'), false, 'no pilot trace before import');
+  // the card for never-closed past bookings may show; nothing of the pilot or of «وقت برگشت» does
+  assert.equal(await page.locator('#pilotHome [data-pilot="find"],#pilotHome [data-pilot="msgs"],#pilotHome [data-pilot="ret"]').count(), 0, 'no pilot trace before import');
   await page.click('#menuBtn');
   assert.ok(await page.isVisible('#mPilot'));
   await page.click('[data-close]');
@@ -384,6 +385,70 @@ console.log(`B ok: ${msgN} messages sent with ${taps} taps in ${((Date.now() - t
   await noHScroll(pg, 'short booking form');
   await pg.click('#addBtn'); await shot(pg, '11-booking-form');
   console.log('G ok: one-screen form, half-hour times, recent customers, referrer list, new service, reschedule');
+}
+
+// R. «وقت برگشت»: import → home card → send / came / later / stop → answer; open past bookings; unusual amounts; calendar file
+{
+  const pr = await newPage();
+  await pr.clock.install({time: new Date('2026-12-26T09:00:00')}); // 5 Dey: outside the Esfand pause whatever the real date
+  const T = '2026-12-26', ago = n => { const d = new Date(T + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10) };
+  await pr.goto(ORIGIN + '/');
+  const mk = (id, date, status, customer, services, amount) => ({id, date, time: '10:00', status, customer, name: 'نمونه ' + id, services, source: 'direct', ref: '', note: '', amount, pct: 65, created: 1});
+  await pr.evaluate(([k, b]) => localStorage.setItem(k, JSON.stringify({v: 1, customers: {}, bookings: b})), [KEY, [
+    mk('p1', ago(100), 'done', '09120009001', ['ped'], 1200000), mk('p2', ago(101), 'done', '09120009002', ['ped'], 1200000), mk('p3', ago(102), 'done', '09120009003', ['ped'], 1000000),
+    mk('o1', ago(4), 'booked', '09120000001', ['gel'], null), mk('o2', ago(9), 'booked', '09120009004', ['ped'], null), mk('f1', ago(-2), 'booked', '09120000002', ['gel'], null)]]);
+  await pr.reload();
+  assert.ok((await pr.textContent('#pilotHome')).includes('۲ نوبت گذشته باز مانده'));
+  assert.equal(await pr.locator('#pilotHome [data-pilot="ret"]').count(), 0, 'nothing before the list is imported');
+  const list = 'نام مشتری,شماره تلفن,آخرین مراجعه (شمسی),تعداد مراجعه,گروه خدمت,گروه,یادداشت بازبینی\n' +
+    [...Array(20)].map((_, i) => ['سارا آزمون ' + (i + 1), '0912000' + pad(0) + pad(i), ago(36 + i), 2, 'ژل', i >= 16 ? 'مقایسه' : 'پیام', i === 5 ? 'شماره بررسی شود' : ''].join(',')).join('\n');
+  await pr.click('#menuBtn'); await pr.click('#mRetAdmin');
+  await pr.setInputFiles('#raFile', {name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from('﻿' + list)});
+  await pr.click('#raYes'); await pr.fill('#raSalon', 'سالن ساختگی'); await pr.fill('#raCap', '10'); await pr.click('#raSave');
+  await noHScroll(pr, 'return admin'); await shot(pr, '12-return-admin'); await back(pr);
+  assert.ok((await pr.textContent('#pilotHome [data-pilot="ret"]')).includes('۱۰ نفر'));
+  await shot(pr, '13-return-home');
+  await pr.click('#pilotHome [data-pilot="ret"]');
+  let txt = await pr.textContent('#pilotRoot');
+  assert.ok(!txt.includes('آزمون 17') && txt.includes('گروه مقایسه'), txt.slice(0, 300));
+  const phones = () => pr.$$eval('#pilotRoot [data-rp]', els => els.map(e => e.dataset.rp));
+  let ps = await phones();
+  assert.equal(ps.length, 10); assert.ok(!ps.includes('09120000001') && !ps.includes('09120000002'), 'open and future bookings stay off');
+  const href = decodeURIComponent(await pr.getAttribute('#pilotRoot [data-ract="open"]', 'href'));
+  assert.ok(href.startsWith('sms:' + ps[0]) && href.includes('سلام سارا جان'), href); assert.ok(!href.includes('['), href);
+  await noHScroll(pr, 'return list'); await shot(pr, '14-return-list');
+  const tapOpen = () => pr.evaluate(() => { const a = document.querySelector('#pilotRoot [data-ract="open"]'); a.addEventListener('click', e => e.preventDefault(), {once: true}); a.click() });
+  await tapOpen(); await pr.clock.runFor(700);
+  await pr.click('#pilotRoot [data-ract="yes"]');
+  let st = await state(pr); assert.equal(st.ret.sends.length, 1); assert.equal(st.ret.sends[0].phone, ps[0]); assert.equal(st.ret.pending, null);
+  assert.equal((await phones()).length, 9, 'the daily cap counts the one just sent');
+  // killed while the SMS app was open: the question is waiting on return
+  await tapOpen(); await pr.clock.runFor(700); await pr.reload();
+  assert.equal(await pr.locator('#pilotRoot [data-ract="no"]').count(), 1); await pr.click('#pilotRoot [data-ract="no"]');
+  assert.equal((await state(pr)).ret.sends.length, 1);
+  ps = await phones();
+  await pr.click(`[data-rp="${ps[0]}"] [data-ract="later"]`); await pr.click(`[data-rp="${ps[1]}"] [data-ract="stop"]`);
+  await pr.click(`[data-rp="${ps[2]}"] [data-ract="came"]`); await pr.click('[data-cd="3"]');
+  const left = await phones(); assert.ok(ps.slice(0, 3).every(p => !left.includes(p)));
+  await pr.click('#pilotRoot [data-rs]'); await pr.click('[data-r="booked"]');
+  st = await state(pr); assert.equal(st.ret.sends[0].reply, 'booked');
+  const [ev] = await Promise.all([pr.waitForEvent('download'), pr.click('#pilotRoot [data-rcal]')]);
+  assert.ok(readFileSync(await ev.path(), 'utf8').includes('RRULE:FREQ=WEEKLY'));
+  await back(pr);
+  // open past bookings: closing one updates the page; a wrong zero needs a second tap
+  await pr.click('#pilotHome [data-pilot="open"]'); assert.equal(await pr.locator('[data-ob]').count(), 2); await shot(pr, '15-open-bookings');
+  await pr.click('[data-ob="o1"]'); await pr.click('#aNoshow'); assert.equal(await pr.locator('[data-ob]').count(), 1);
+  await pr.click('[data-ob="o2"]'); await pr.fill('#aAmt', '12000000'); await pr.click('#aDone');
+  assert.equal((await state(pr)).bookings.find(b => b.id === 'o2').status, 'booked', 'ten times the usual price: asked first');
+  assert.ok((await pr.textContent('#aAmtFa')).includes('۱,۲۰۰,۰۰۰')); await shot(pr, '16-unusual-amount');
+  await pr.fill('#aAmt', '1200000'); await pr.click('#aDone');
+  assert.equal((await state(pr)).bookings.find(b => b.id === 'o2').amount, 1200000);
+  await back(pr);
+  assert.equal(await pr.locator('#pilotHome [data-pilot="open"]').count(), 0);
+  // Esfand: no invitations
+  await pr.clock.setFixedTime(new Date('2027-03-01T09:00:00')); await pr.reload();
+  assert.equal(await pr.locator('#pilotHome [data-pilot="ret"]').count(), 0, 'paused in Esfand');
+  console.log('R ok: reminder list, daily cap, answers, open bookings, unusual amount, calendar');
 }
 
 // H. Melika's app: same code, own link, name, services, sources, storage and worker; no pilot menu

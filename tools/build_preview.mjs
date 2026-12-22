@@ -18,6 +18,7 @@ function swap(text, from, to, file) {
 // ---- index.html
 let html = readFileSync(join(DOCS, 'index.html'), 'utf8');
 html = swap(html, "const KEY='daftar-mojgan-v1';", "const KEY='daftar-preview';", 'index.html');
+html = swap(html, 'const retSmsTo=p=>p.phone;', "const retSmsTo=p=>'';", 'index.html'); // a test message opens with no recipient
 html = swap(html, '<title>دفتر نوبت مژگان</title>', '<title>دفتر نوبت · پیش‌نمایش</title>\n<meta name="robots" content="noindex">', 'index.html');
 html = swap(html, "url('fonts/", "url('../fonts/", 'index.html');
 html = swap(html, 'href="icons/', 'href="../icons/', 'index.html');
@@ -27,7 +28,7 @@ html = swap(html, '</style>', `.pvbar{display:flex;align-items:center;justify-co
 .pvbar button{height:36px;border-radius:10px;border:none;background:#26192A;color:#fff;padding:0 12px;font-weight:700}
 </style>`, 'index.html');
 html = swap(html, '<body>\n', `<body>
-<div class="pvbar"><span>پیش‌نمایش · داده‌ی جدا از اپ مژگان</span><button id="pvCsv" type="button">فهرست ساختگی</button></div>
+<div class="pvbar"><span>پیش‌نمایش · داده‌ی جدا از اپ مژگان</span><button id="pvRet" type="button">فهرست برگشت</button><button id="pvCsv" type="button">فهرست ساختگی</button></div>
 <script>
 // preview only: a synthetic list file (60 fake people) to import from ☰ → پایلوت
 document.getElementById('pvCsv').addEventListener('click', function () {
@@ -45,6 +46,18 @@ document.getElementById('pvCsv').addEventListener('click', function () {
   var a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\\ufeff' + rows.join('\\n')], {type: 'text/csv'}));
   a.download = 'pilot-test-list.csv'; document.body.appendChild(a); a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove() }, 1500);
+});
+// preview only: 60 fake people for ☰ → مدیریت وقت برگشت (messages open with no recipient)
+document.getElementById('pvRet').addEventListener('click', function () {
+  var rows = ['ردیف,نام مشتری,شماره تلفن,آخرین مراجعه (میلادی),آخرین مراجعه (شمسی),تعداد مراجعه,گروه خدمت'], n = ['سارا', 'مریم', 'زهرا', 'نرگس', 'لیلا', 'مینا'];
+  for (var i = 0; i < 60; i++) {
+    var d = new Date(); d.setDate(d.getDate() - (20 + (i * 7) % 110));
+    rows.push([i + 1, n[i % 6] + ' آزمایشی ' + (i + 1), '0912000' + String(i).padStart(4, '0'), '', d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'), 1 + i % 3, i % 2 ? 'ژل' : 'پدیکور'].join(','));
+  }
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\\ufeff' + rows.join('\\n')], {type: 'text/csv'}));
+  a.download = 'return-test-list.csv'; document.body.appendChild(a); a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove() }, 1500);
 });
 </script>
