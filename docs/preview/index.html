@@ -810,6 +810,36 @@ function ics(today,url,now){
 return {RULE,TPL,COLS,kindOf,holdOf,newRet,readRows,importList,openBookings,plan,paused,send,unsend,sendOf,REPLIES,reply,setNoMsg,snooze,came,message,oddAmount,ics};
 })();
 /* RETURN-CORE END */
+/* FIX-CORE START */
+// «فایل اصلاح»: corrections made on Sajjad's computer, opened from «انتخاب فایل پشتیبان». Unlike a backup it replaces nothing:
+// each line names one booking or service and what it must still look like (if); anything she changed meanwhile is skipped. tests/fix.test.mjs
+const FX=(function(){
+const isFix=(o,key)=>!!o&&o.kind==='daftar-fix'&&o.v===1&&o.app===key;
+const same=(x,cond)=>Object.keys(cond||{}).every(k=>(x[k]??null)===(cond[k]??null));
+function apply(S,f,today,ts){
+  let done=0,skipped=0;const tick=ok=>{ok?done++:skipped++};
+  for(const c of f.bookings_fix||[]){
+    const b=S.bookings.find(x=>x.id===c.id);if(!b||!same(b,c.if)){tick(false);continue}
+    Object.assign(b,c.set,{updated:ts});if(b.status==='done'&&b.pct==null)b.pct=S.settings.sharePct||65;tick(true);
+  }
+  for(const c of f.services_fix||[]){
+    const l=S.settings.services,i=l.findIndex(x=>x.id===c.id);
+    if(i<0||!same(l[i],c.if)||(c.remove&&S.bookings.some(b=>(b.services||[]).includes(c.id)))){tick(false);continue}
+    if(c.remove)l.splice(i,1);else Object.assign(l[i],c.set);tick(true);
+  }
+  if(f.prices&&!(S.settings.pricesDone||[]).includes(f.prices.from))S.settings.priceNext=f.prices;
+  if(f.ret){if(!S.ret)S.ret=RC.newRet(ts);RC.importList(S.ret,f.ret.people,ts);if(!S.ret.settings.salon)S.ret.settings.salon=f.ret.salon||''}
+  return {done,skipped};
+}
+// prices announced for a later day become the default prices on that day, once
+function duePrices(S,today){
+  const n=S.settings.priceNext;if(!n||today<n.from)return false;
+  for(const s of S.settings.services)if(n.by[s.id])s.price=n.by[s.id];
+  S.settings.pricesDone=(S.settings.pricesDone||[]).concat(n.from);delete S.settings.priceNext;return true;
+}
+return {isFix,apply,duePrices};
+})();
+/* FIX-CORE END */
 const KEY='daftar-preview';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const SOURCES=[['direct','مستقیم'],['insta','اینستاگرام'],['mani','مانیکوریست'],['recep','پذیرش سالن']];
@@ -1251,7 +1281,13 @@ async function shareOrDownload(file,label){
   download(file);toast(label+' در پوشه‌ی Download ذخیره شد');return true;
 }
 function restoreFrom(text,btn,state){
-  let o;try{o=JSON.parse(text);if(!Array.isArray(o.bookings))throw 0}catch(_){toast('فایل یا متن پشتیبان معتبر نیست');return}
+  let o;try{o=JSON.parse(text)}catch(_){}
+  if(FX.isFix(o,KEY)){
+    if(!state.armed||state.text!==text){const r=FX.apply(JSON.parse(JSON.stringify(S)),o,todayIso(),Date.now());state.armed=true;state.text=text;btn.textContent=`${fa(r.done)} اصلاح انجام می‌شود؛ نوبت‌های دیگر دست نمی‌خورند. برای تأیید بزن`;return}
+    try{localStorage.setItem(KEY+'-before-restore',JSON.stringify(S))}catch(_){}
+    const r=FX.apply(S,o,todayIso(),Date.now());FX.duePrices(S,todayIso());save();closeSheet();render();toast(`${fa(r.done)} اصلاح انجام شد`);return;
+  }
+  try{o=JSON.parse(text);if(!Array.isArray(o.bookings))throw 0}catch(_){toast('فایل یا متن پشتیبان معتبر نیست');return}
   if(!state.armed||state.text!==text){state.armed=true;state.text=text;btn.textContent=`${fa(o.bookings.length)} نوبت جایگزین داده‌های فعلی می‌شود؛ برای تأیید دوباره بزن`;return}
   try{localStorage.setItem(KEY+'-before-restore',JSON.stringify(S))}catch(_){}
   S=PC.restoreState(S,o,DEF_SETTINGS); // an older backup without pilot data keeps this phone's pilot
@@ -1799,7 +1835,7 @@ $('pilotRoot').addEventListener('click',e=>{
   const pr=e.target.closest('[data-person]');if(pr)openPerson(pr.dataset.person);
 });
 $('pilotHome').addEventListener('click',e=>{const c=e.target.closest('[data-pilot]');if(c)openPanel(c.dataset.pilot)});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){askPending();askRet()}});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(FX.duePrices(S,todayIso())){save();if(!$('sheetRoot').innerHTML)render()}askPending();askRet()}});
 
 /* ---------- toast + wiring ---------- */
 let tt;function toast(m){const el=$('toast');el.textContent=m;el.hidden=false;clearTimeout(tt);tt=setTimeout(()=>el.hidden=true,2200)}
@@ -1835,7 +1871,8 @@ if('serviceWorker' in navigator&&location.protocol!=='file:'){
   // a new version took over: reload once, but never while a form is open
   navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!hadCtl)return;const go=()=>{if($('sheetRoot').innerHTML){setTimeout(go,3000);return}location.reload()};go()});
 }
-window.__daftar={normCustomer,shamsi,faDay,csv,state:()=>S,dur,PC,RC,retPlan};
+window.__daftar={normCustomer,shamsi,faDay,csv,state:()=>S,dur,PC,RC,FX,retPlan};
+if(FX.duePrices(S,todayIso()))save();
 render();
 askPending();askRet();
 })();

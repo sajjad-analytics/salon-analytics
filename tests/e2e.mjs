@@ -451,6 +451,22 @@ console.log(`B ok: ${msgN} messages sent with ${taps} taps in ${((Date.now() - t
   console.log('R ok: reminder list, daily cap, answers, open bookings, unusual amount, calendar');
 }
 
+// X. «فایل اصلاح»: opened like a backup, corrects in place, keeps a booking made after the file was built
+{
+  const px = await newPage(); await px.goto(ORIGIN + '/');
+  await px.evaluate(k => localStorage.setItem(k, JSON.stringify({v: 1, customers: {}, bookings: [
+    {id: 'w1', date: '2026-12-01', time: '10:30', status: 'done', customer: '09120009001', name: 'ساختگی', services: ['ped'], amount: 12000000, pct: 65, created: 1},
+    {id: 'later', date: '2026-12-24', time: '12:00', status: 'booked', customer: '09120009002', name: 'تازه', services: ['gel'], amount: null, created: 2}]})), KEY);
+  await px.reload(); await px.click('#menuBtn');
+  const f = {kind: 'daftar-fix', v: 1, app: KEY, bookings_fix: [{id: 'w1', if: {status: 'done', amount: 12000000}, set: {amount: 1500000}}], services_fix: [], prices: {from: '2020-01-01', by: {ped: 1400000}}};
+  await px.setInputFiles('#mFile', {name: 'fix.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(f))});
+  await px.waitForSelector('#mDoRestoreFile:not([hidden])'); assert.ok((await px.innerText('#mDoRestoreFile')).includes('۱ اصلاح'));
+  assert.equal((await state(px)).bookings[0].amount, 12000000, 'nothing before the confirming tap');
+  await px.click('#mDoRestoreFile'); const s = await state(px);
+  assert.deepEqual([s.bookings.length, s.bookings[0].amount, s.bookings[1].name], [2, 1500000, 'تازه']); assert.equal(s.settings.services.find(x => x.id === 'ped').price, 1400000);
+  console.log('X ok: correction file');
+}
+
 // H. Melika's app: same code, own link, name, services, sources, storage and worker; no pilot menu
 {
   const ctx = await browser.newContext({...phone, serviceWorkers: 'allow', locale: 'fa-IR'});
