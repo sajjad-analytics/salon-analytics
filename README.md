@@ -47,7 +47,7 @@
 
 | دستور | چه می‌آزماید |
 |---|---|
-| `node --test tests/*.test.mjs` | منطق پایلوت + قرارداد ریپو (کلید، کش، دامنه‌ی worker، نبود داده‌ی مشتری) |
+| `node --test tests/*.test.mjs` | منطق پایلوت و «وقت برگشت» (`tests/return.test.mjs`) + قرارداد ریپو (کلید، کش، دامنه‌ی worker، نبود داده‌ی مشتری) |
 | `node tests/e2e.mjs --browser=chromium --width=390 --shots` | اپ در مرورگر واقعی، گوشی لمسی: پشتیبان قدیمی، پایلوت کامل، فرم نوبت، پیش‌نمایش جدا |
 | `node tests/deploy.mjs --browser=webkit --width=412` | اپ زیر مسیر `/salon-analytics/` با service worker واقعی: دامنه، کش، داده‌ی قبلی، بازگردانی `tests/fixtures/backup-v1.json`، اپ ملیکا در `melika/` با worker و داده‌ی جدا، هر دو آفلاین |
 | `node tests/deploy.mjs --url=https://sajjad-analytics.github.io/salon-analytics/` | همان، روی آدرس زنده؛ اول همه‌ی فایل‌ها را بایت‌به‌بایت با `docs/` مقایسه می‌کند |

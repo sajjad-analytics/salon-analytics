@@ -221,6 +221,12 @@ details summary{cursor:pointer;color:var(--muted);font-size:13px}
 textarea.inp.tpl{direction:rtl;text-align:right;font-size:14px;min-height:150px}
 .replies .btn{height:52px}
 .btn:disabled{opacity:.45}
+.racts{flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap}
+.racts .btn{height:44px;padding:0 12px;font-size:14px;flex:1}
+.racts .sendbtn{height:44px;min-width:84px;border-radius:12px;font-size:15px;flex:1.4}
+.prow .full-msg{font-size:13px;color:var(--ink);background:var(--paper);border-radius:8px;padding:6px 8px}
+.chk{display:flex;align-items:center;gap:10px;font-size:14px;min-height:44px}
+.chk input{width:22px;height:22px;flex:none}
 .pilottag{font-size:11px;border-radius:6px;padding:0 6px;background:var(--ok-soft);color:var(--ok);font-weight:700}
 </style>
 </head>
@@ -634,6 +640,7 @@ function restoreState(cur,inc,DEF){
   const pct=Number(S.settings.sharePct)||65;
   S.bookings.forEach(b=>{if(b.amount&&b.pct==null)b.pct=pct});
   if(!inc.pilot&&cur&&cur.pilot)S.pilot=cur.pilot;
+  if(!inc.ret&&cur&&cur.ret)S.ret=cur.ret;
   return S;
 }
 
@@ -644,11 +651,168 @@ return {latin,normCustomer,normPhone,normName,daysBetween,addDaysIso,jalaliToIso
   PROFIT,outcomes,linkMap,badgeFor,PILOT_COLS,pilotCsv,logCsv,restoreState};
 })();
 /* PILOT-CORE END */
+/* RETURN-CORE START */
+// «وقت برگشت»: who is due for a reminder today. Pure rules, no DOM; tests/return.test.mjs evaluates this block.
+// Nothing is locked or drawn: every day the list is worked out again from the imported history plus the bookings in the app.
+// Any «انجام شد» restarts that person's cycle. One message per cycle. One person in five is a comparison group and is never listed.
+const RC=(function(){
+// days since the last visit: [first day of the reminder, last day], by last service and number of visits (1 / 2+)
+const RULE={gel:{1:[35,90],2:[35,90]},ped:{1:[60,120],2:[45,120]}};
+const PED=/پدیکور|پلاژن|ا(?:و)?رتونیل|پارافین|ناخن تو/;
+const kindOf=labels=>{const l=(labels||[]).join('+');return !PED.test(l)&&/ژل/.test(l)?'gel':'ped'};
+const holdOf=phone=>parseInt(PC.fnv1a('ret|'+phone),16)%5===0;
+const TPL={
+  gel:'سلام [نام] جان، ملیکام از سالن [نام سالن]. یه مدتی از ژل پات گذشته و وقت تمدیدشه. اگه برای ناخن میای، بگو همون روز ژل پات رو هم هماهنگ کنم که دو بار نیای. اگه دوست نداری از این پیام‌ها بگیری فقط بنویس «نه».',
+  ped2:'سلام [نام] جان، ملیکام. یه مدتی از پدیکور قبلیت گذشته. [روزها] وقت خالی خوب دارم؛ اگه خواستی بگو برات نگه دارم. اگه دوست نداری از این پیام‌ها بگیری فقط بنویس «نه».',
+  ped1:'سلام [نام] جان، ملیکام از سالن [نام سالن]. خوشحال می‌شم دوباره ببینمت. [روزها] وقت دارم؛ اگه خواستی همون روز ژل پا هم برات می‌زنم. اگه دوست نداری از این پیام‌ها بگیری فقط بنویس «نه».'};
+const newRet=ts=>({v:1,createdAt:ts,importedAt:null,settings:{salon:'',cap:15,pauseEsfand:true,tpl:Object.assign({},TPL)},people:{},sends:[],pending:null});
+
+/* the list file: columns found by name */
+const COLS={name:'نام مشتری',phone:'شماره تلفن',alts:'شماره‌های دیگر',last:'آخرین مراجعه (شمسی)',visits:'تعداد مراجعه',kind:'گروه خدمت',arm:'گروه',note:'یادداشت بازبینی'};
+const hk=s=>PC.normName(s).replace(/[\s()؟?:_\-]/g,'');
+function readRows(rows){
+  const out={people:[],errors:[],dupes:[],missing:[]}, hi=rows.slice(0,15).findIndex(r=>r.some(c=>hk(c)===hk(COLS.name)));
+  const head=hi<0?[]:rows[hi].map(hk), col={};
+  for(const k in COLS){const i=head.indexOf(hk(COLS[k]));if(i>=0)col[k]=i}
+  for(const k of ['name','phone','last','visits','kind'])if(col[k]==null)out.missing.push(COLS[k]);
+  if(out.missing.length)return out;
+  const get=(r,k)=>col[k]==null?'':String(r[col[k]]??'').trim(), seen={};
+  rows.slice(hi+1).forEach((r,i)=>{
+    const line=hi+i+2, name=get(r,'name').replace(/\s+/g,' '), phone=PC.normPhone(get(r,'phone')), bad=msg=>out.errors.push({line,name,msg});
+    if(!name&&!get(r,'phone'))return;
+    if(!phone)return bad('شماره‌ی موبایل ندارد');
+    const last=PC.parseDate(get(r,'last'));if(!last)return bad('تاریخ آخرین مراجعه خوانده نشد');
+    const visits=Number(PC.latin(get(r,'visits')));if(!(visits>=1))return bad('تعداد مراجعه عدد نیست');
+    const kd=hk(get(r,'kind')), kind=kd==='ژل'?'gel':kd==='پدیکور'?'ped':'';if(!kind)return bad('گروه خدمت باید «ژل» یا «پدیکور» باشد');
+    if(seen[phone]){out.dupes.push(name);return}
+    seen[phone]=1;
+    const arm=hk(get(r,'arm'));
+    out.people.push({phone,name,alts:get(r,'alts').split(/[\/،,;|]+/).map(PC.normPhone).filter(x=>x&&x!==phone),last,visits:Math.round(visits),kind,
+      hold:arm===hk('مقایسه')?true:arm===hk('پیام')?false:null,note:get(r,'note')});
+  });
+  return out;
+}
+const rec=(ret,p)=>ret.people[p.phone]||(ret.people[p.phone]={phone:p.phone,name:p.name||'',alts:[],last:'',visits:0,kind:'',hold:p.hold==null?holdOf(p.phone):p.hold,note:'',noMsg:false,snooze:'',came:'',src:'app'});
+// the group a person got the first time stays; answers and sends are never touched
+function importList(ret,people,ts){
+  const s={added:0,updated:0};
+  for(const x of people){
+    const cur=ret.people[x.phone];
+    if(!cur){ret.people[x.phone]=Object.assign({},x,{hold:x.hold==null?holdOf(x.phone):x.hold,noMsg:false,snooze:'',came:'',src:'list'});s.added++;continue}
+    if(x.last>=(cur.last||''))Object.assign(cur,{last:x.last,visits:Math.max(x.visits,cur.visits||0),kind:x.kind});
+    cur.name=x.name||cur.name;cur.note=x.note;cur.alts=[...new Set([...(cur.alts||[]),...x.alts])];s.updated++;
+  }
+  ret.importedAt=ts;return s;
+}
+
+/* today */
+const openBookings=(bookings,today)=>bookings.filter(b=>b.status==='booked'&&b.date<today).sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time));
+const live=ret=>ret.sends.filter(s=>!s.void);
+function plan(ret,bookings,customers,today,labelOf){
+  const idx={}, by={};
+  for(const k in ret.people)for(const a of ret.people[k].alts||[])if(!ret.people[a])idx[a]=k;
+  for(const k in ret.people)by[k]=Object.assign({},ret.people[k],{future:false,openAt:''});
+  const bs=bookings.filter(b=>PC.normPhone(b.customer)).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  for(const b of bs){
+    const ph=PC.normPhone(b.customer), k=idx[ph]||ph, nm=b.name||(customers[ph]||{}).name||'';
+    const p=by[k]||(by[k]={phone:k,name:nm,alts:[],last:'',visits:0,kind:'',hold:holdOf(k),note:'',noMsg:false,snooze:'',came:'',src:'app',future:false,openAt:''});
+    if(!p.name)p.name=nm;
+    if(b.status==='done'&&b.date<=today){
+      const labels=(b.services||[]).map(labelOf);
+      if(b.date>p.last){p.last=b.date;p.visits++;p.kind=kindOf(labels);p.inApp=b.date}
+      else if(b.date===p.inApp&&kindOf(labels)==='ped')p.kind='ped'; // a second service booked separately on the same day
+    }else if(b.status==='booked'){if(b.date>=today)p.future=true;else p.openAt=b.date}
+  }
+  const sent={};for(const s of live(ret))if(!sent[s.phone]||s.date>sent[s.phone])sent[s.phone]=s.date;
+  const all=Object.values(by).filter(p=>p.last||p.came);
+  for(const p of all){
+    if(p.came&&p.came>p.last){p.last=p.came;p.visits++}
+    const r=RULE[p.kind||'ped'][p.visits>=2?2:1];
+    p.d=PC.daysBetween(p.last,today);p.from=r[0];p.late=p.d-r[0];
+    p.why=p.d<r[0]?'before':p.noMsg?'nomsg':p.badPhone?'badphone':p.future?'future':p.openAt>p.last?'open':p.d>r[1]?'after':sent[p.phone]>p.last?'sent':p.snooze>today?'snooze':p.hold?'hold':'due';
+  }
+  const due=all.filter(p=>p.why==='due').sort((a,b)=>a.late-b.late||(a.phone<b.phone?-1:1));
+  const sentToday=live(ret).filter(s=>s.date===today).length, room=Math.max(0,(ret.settings.cap||15)-sentToday), list=due.slice(0,room);
+  return {all,due:list,waiting:due.length,holdDue:all.filter(p=>p.why==='hold').length,sentToday,total:list.length+sentToday};
+}
+const paused=(set,jm,jd)=>!!set.pauseEsfand&&(jm===12||(jm===1&&jd<=5)); // full weeks before Nowruz, and the closed days after it
+
+/* what Mojgan does with a row */
+function send(ret,p,today,ts){rec(ret,p);ret.sends.push({phone:p.phone,name:p.name,date:today,at:ts,kind:p.kind,visits:p.visits,last:p.last,d:p.d,reply:'',replyAt:null})}
+const sendOf=(ret,phone,date)=>live(ret).find(s=>s.phone===phone&&s.date===date);
+function unsend(ret,phone,date,ts){const s=sendOf(ret,phone,date);if(s){s.void=true;s.voidAt=ts}}
+const REPLIES=['booked','later','stop','failed'];
+function reply(ret,phone,date,r,ts){
+  const s=sendOf(ret,phone,date);if(!s||!REPLIES.includes(r))return;
+  const p=rec(ret,{phone});
+  if(s.reply==='stop'&&r!=='stop')p.noMsg=false;if(s.reply==='failed'&&r!=='failed')p.badPhone=false;
+  s.reply=r;s.replyAt=ts;if(r==='stop')p.noMsg=true;if(r==='failed')p.badPhone=true;
+}
+const setNoMsg=(ret,p,v)=>{rec(ret,p).noMsg=!!v};
+const snooze=(ret,p,until)=>{rec(ret,p).snooze=until};
+const came=(ret,p,date)=>{rec(ret,p).came=date};
+function message(ret,p,days){
+  const t=ret.settings.tpl||{}, k=p.kind==='gel'?'gel':p.visits>=2?'ped2':'ped1', n=PC.firstName(p.name);
+  return (t[k]||TPL[k]).replace(/ ?\[نام\] جان/g,n?' '+n+' جان':'').replace(/\[نام\]/g,n).replace(/\[نام سالن\]/g,ret.settings.salon||'').replace(/\[روزها\]/g,(days||[]).join(' و ')||'این هفته');
+}
+
+/* an amount far from what the same services usually cost: returns the usual amount, -1 for «far too small», 0 when it looks fine */
+const median=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n?(n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2):0};
+function oddAmount(v,services,bookings,priceOf){
+  if(v<10000)return -1;
+  const key=l=>[...l].sort().join('+'), med=l=>{const a=bookings.filter(b=>b.status==='done'&&b.amount&&key(b.services||[])===key(l)).map(b=>b.amount);return a.length>=3?median(a):0};
+  let usual=med(services);
+  if(!usual){const one=services.map(s=>med([s])||priceOf(s));usual=one.every(Boolean)?one.reduce((a,b)=>a+b,0):0}
+  return usual&&(v>usual*2.5||v<usual*0.4)?usual:0;
+}
+
+/* a repeating phone-calendar reminder: the app itself can't ring while it is closed */
+function ics(today,url,now){
+  let d=today;if(new Date(PC.addDaysIso(d,0)+'T12:00:00Z').getUTCDay()===5)d=PC.addDaysIso(d,1);
+  return ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//daftar//return//FA','BEGIN:VEVENT','UID:daftar-return@daftar','DTSTAMP:'+new Date(now).toISOString().replace(/[-:]|\.\d+/g,''),
+    'DTSTART:'+d.replace(/-/g,'')+'T100000','DURATION:PT15M','RRULE:FREQ=WEEKLY;BYDAY=SA,SU,MO,TU,WE,TH','SUMMARY:دفتر نوبت: وقت برگشت','URL:'+url,
+    'BEGIN:VALARM','ACTION:DISPLAY','TRIGGER:PT0M','DESCRIPTION:دفتر نوبت: وقت برگشت','END:VALARM','END:VEVENT','END:VCALENDAR',''].join('\r\n');
+}
+return {RULE,TPL,COLS,kindOf,holdOf,newRet,readRows,importList,openBookings,plan,paused,send,unsend,sendOf,REPLIES,reply,setNoMsg,snooze,came,message,oddAmount,ics};
+})();
+/* RETURN-CORE END */
+/* FIX-CORE START */
+// «فایل اصلاح»: corrections made on Sajjad's computer, opened from «انتخاب فایل پشتیبان». Unlike a backup it replaces nothing:
+// each line names one booking or service and what it must still look like (if); anything she changed meanwhile is skipped. tests/fix.test.mjs
+const FX=(function(){
+const isFix=(o,key)=>!!o&&o.kind==='daftar-fix'&&o.v===1&&o.app===key;
+const same=(x,cond)=>Object.keys(cond||{}).every(k=>(x[k]??null)===(cond[k]??null));
+function apply(S,f,today,ts){
+  let done=0,skipped=0;const tick=ok=>{ok?done++:skipped++};
+  for(const c of f.bookings_fix||[]){
+    const b=S.bookings.find(x=>x.id===c.id);if(!b||!same(b,c.if)){tick(false);continue}
+    Object.assign(b,c.set,{updated:ts});if(b.status==='done'&&b.pct==null)b.pct=S.settings.sharePct||65;tick(true);
+  }
+  for(const c of f.services_fix||[]){
+    const l=S.settings.services,i=l.findIndex(x=>x.id===c.id);
+    if(i<0||!same(l[i],c.if)||(c.remove&&S.bookings.some(b=>(b.services||[]).includes(c.id)))){tick(false);continue}
+    if(c.remove)l.splice(i,1);else Object.assign(l[i],c.set);tick(true);
+  }
+  if(f.prices&&!(S.settings.pricesDone||[]).includes(f.prices.from))S.settings.priceNext=f.prices;
+  if(f.ret){if(!S.ret)S.ret=RC.newRet(ts);RC.importList(S.ret,f.ret.people,ts);if(!S.ret.settings.salon)S.ret.settings.salon=f.ret.salon||''}
+  return {done,skipped};
+}
+// prices announced for a later day become the default prices on that day, once
+function duePrices(S,today){
+  const n=S.settings.priceNext;if(!n||today<n.from)return false;
+  for(const s of S.settings.services)if(n.by[s.id])s.price=n.by[s.id];
+  S.settings.pricesDone=(S.settings.pricesDone||[]).concat(n.from);delete S.settings.priceNext;return true;
+}
+return {isFix,apply,duePrices};
+})();
+/* FIX-CORE END */
 const KEY='daftar-melika-v1';
 const FA='۰۱۲۳۴۵۶۷۸۹';
 const SOURCES=[['direct','مستقیم'],['insta','اینستاگرام'],['mate','معرفی همکار'],['recep','پذیرش سالن']];
 const refSource=k=>!!k&&k!=='direct'&&k!=='insta'; // these sources ask «کدام همکار؟»
 const PILOT_ON=false; // the SMS pilot's menu entries (off in builds for other users)
+const RET_ON=false; // «وقت برگشت»: reminders when a customer's return time comes (off in builds for other users)
+const retSmsTo=p=>p.phone; // the preview build empties this so a test never reaches a real number
 const AMOUNT_PREFILL=false; // false: the amount box stays empty and the default price only shows faintly inside it
 const priceOf=ids=>(ids||[]).reduce((a,s)=>a+((svc(s)||{}).price||0),0);
 const STATUS={booked:'رزرو',done:'انجام شد',cancel:'لغو',noshow:'نیامد'};
@@ -731,6 +895,15 @@ function custHistory(cust,exceptId){
   if(!cust) return [];
   return S.bookings.filter(b=>b.customer===cust&&b.id!==exceptId&&b.status==='done')
     .sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time));
+}
+
+// a wrong zero is caught here: an amount far from this service's usual one is saved only on a second tap
+function amountOk(v,services,exceptId,box,guard){
+  if(!v||guard.v===v)return true;
+  const usual=RC.oddAmount(v,services,S.bookings.filter(b=>b.id!==exceptId),id=>(svc(id)||{}).price||0);
+  if(!usual)return true;
+  guard.v=v;box.innerHTML=`<div class="hint clash">${money(v)} تومان${usual>0?`؛ معمولاً برای این خدمت حدود <b>${money(usual)}</b> است.`:' خیلی کم است.'} صفرها را نگاه کن. اگر درست است، دوباره بزن.</div>`;
+  return false;
 }
 
 /* ---------- render ---------- */
@@ -981,7 +1154,7 @@ function openForm(opts){
       else if(known){box.innerHTML=`<div class="hint">این شماره قبلاً ثبت شده ولی هنوز خدمتی انجام نشده.</div>`}
       else box.innerHTML=`<div class="hint"><b>مشتری جدید</b></div>`;
     };
-    let noPhoneOk=false;
+    let noPhoneOk=false;const amtGuard={v:0};
     const custChanged=()=>{noPhoneOk=false;$('fSave').textContent=move?'ثبت جابه‌جایی':b?'ذخیره‌ی تغییرات':'ثبت نوبت';showHint()};
     custIn.addEventListener('input',custChanged);
     custIn.addEventListener('paste',()=>setTimeout(()=>{custIn.value=normCustomer(custIn.value);custChanged()},0));
@@ -1000,6 +1173,7 @@ function openForm(opts){
       if(!cust&&!$('fName').value.trim()){toast('شماره یا اسم مشتری را بنویس');custIn.focus();return}
       if(!f.source){toast('از کجا آمد؟ را انتخاب کن');const sr=$('fSrc');sr.classList.add('need');sr.scrollIntoView({block:'center'});return}
       if(b&&b.status==='done'&&!num(amtIn.value)){toast('این نوبت انجام شده؛ مبلغ فاکتور را بنویس');amtIn.focus();return}
+      if(!amountOk(num(amtIn.value),f.services,b&&b.id,$('fAmtFa'),amtGuard)){amtIn.focus();return}
       if(!/^09\d{9}$/.test(cust)&&!noPhoneOk){noPhoneOk=true;$('fSave').textContent='بدون شماره ثبت کن';
         $('fHint').innerHTML=`<div class="hint clash">شماره‌ی موبایل نیست؛ این نوبت به سابقه‌ی پیامک${S.pilot?' و پایلوت':''} وصل نمی‌شود. اگر شماره را نداری، دوباره بزن.</div>`;custIn.focus();return}
       const ref=refSource(f.source)?f.ref:'';
@@ -1011,7 +1185,7 @@ function openForm(opts){
       if(moved)b.moves=(b.moves||[]).concat({date:b.date,time:b.time,at:Date.now()});
       if(b){Object.assign(b,rec,{updated:Date.now()})}
       else S.bookings.push(Object.assign({id:uid(),status:'booked',created:Date.now()},rec));
-      save();if(mode==='day')view=rec.date;closeSheet();render();toast(moved?'نوبت جابه‌جا شد':b?'تغییرات ذخیره شد':'نوبت ثبت شد');
+      save();if(mode==='day')view=rec.date;closeSheet();render();if(pStack.length)drawPanel();toast(moved?'نوبت جابه‌جا شد':b?'تغییرات ذخیره شد':'نوبت ثبت شد');
     });
   },'form');
 }
@@ -1035,10 +1209,10 @@ function openActions(id){
     <div class="grid2"><button class="btn" id="aEdit">ویرایش</button><button class="btn bad" id="aDel">حذف</button></div>
     ${h.length?`<div class="sect"><h3>سابقه‌ی این مشتری</h3><div class="hist">${h.slice(0,6).map(x=>`<span>${faDay(x.date).short} · ${esc(x.services.map(svcLabel).join('، '))}${x.amount?' · '+money(x.amount):''}</span>`).join('')}</div></div>`:''}
   `,()=>{
-    const amt=$('aAmt');const showFa=()=>{const v=num(amt.value);$('aAmtFa').innerHTML=v?`<span>${money(v)} تومان</span><span>سهم من (${b.pct!=null?fa(b.pct)+'٪':pct()}): <b>${money(Math.round(v*(b.pct!=null?b.pct:curPct())/100))}</b></span>${v<10000?'<span class="clash">مبلغ خیلی کم است؛ کل مبلغ را به تومان بنویس.</span>':''}`:''};
+    const aGuard={v:0};const amt=$('aAmt');const showFa=()=>{const v=num(amt.value);$('aAmtFa').innerHTML=v?`<span>${money(v)} تومان</span><span>سهم من (${b.pct!=null?fa(b.pct)+'٪':pct()}): <b>${money(Math.round(v*(b.pct!=null?b.pct:curPct())/100))}</b></span>${v<10000?'<span class="clash">مبلغ خیلی کم است؛ کل مبلغ را به تومان بنویس.</span>':''}`:''};
     amt.addEventListener('input',showFa);showFa();
-    const set=(st,extra)=>{Object.assign(b,{status:st,updated:Date.now()},extra||{});save();closeSheet();render();toast(STATUS[st])};
-    $('aDone').addEventListener('click',()=>{const v=num(amt.value);if(!v){toast('مبلغ فاکتور را بنویس');amt.focus();return}set('done',{amount:v,pct:b.pct!=null?b.pct:curPct()})});
+    const set=(st,extra)=>{Object.assign(b,{status:st,updated:Date.now()},extra||{});save();closeSheet();render();if(pStack.length)drawPanel();toast(STATUS[st])};
+    $('aDone').addEventListener('click',()=>{const v=num(amt.value);if(!v){toast('مبلغ فاکتور را بنویس');amt.focus();return}if(!amountOk(v,b.services||[],b.id,$('aAmtFa'),aGuard)){amt.focus();return}set('done',{amount:v,pct:b.pct!=null?b.pct:curPct()})});
     $('aCancel').addEventListener('click',()=>set('cancel'));
     $('aNoshow').addEventListener('click',()=>set('noshow'));
     $('aReset')&&$('aReset').addEventListener('click',()=>set('booked'));
@@ -1046,7 +1220,7 @@ function openActions(id){
     $('aEdit').addEventListener('click',()=>openForm({id}));
     let armed=false;$('aDel').addEventListener('click',e=>{
       if(!armed){armed=true;e.target.textContent='برای حذف دوباره بزن';return}
-      S.bookings=S.bookings.filter(x=>x.id!==id);save();closeSheet();render();toast('حذف شد');
+      S.bookings=S.bookings.filter(x=>x.id!==id);save();closeSheet();render();if(pStack.length)drawPanel();toast('حذف شد');
     });
   });
 }
@@ -1075,7 +1249,13 @@ async function shareOrDownload(file,label){
   download(file);toast(label+' در پوشه‌ی Download ذخیره شد');return true;
 }
 function restoreFrom(text,btn,state){
-  let o;try{o=JSON.parse(text);if(!Array.isArray(o.bookings))throw 0}catch(_){toast('فایل یا متن پشتیبان معتبر نیست');return}
+  let o;try{o=JSON.parse(text)}catch(_){}
+  if(FX.isFix(o,KEY)){
+    if(!state.armed||state.text!==text){const r=FX.apply(JSON.parse(JSON.stringify(S)),o,todayIso(),Date.now());state.armed=true;state.text=text;btn.textContent=`${fa(r.done)} اصلاح انجام می‌شود؛ نوبت‌های دیگر دست نمی‌خورند. برای تأیید بزن`;return}
+    try{localStorage.setItem(KEY+'-before-restore',JSON.stringify(S))}catch(_){}
+    const r=FX.apply(S,o,todayIso(),Date.now());FX.duePrices(S,todayIso());save();closeSheet();render();toast(`${fa(r.done)} اصلاح انجام شد`);return;
+  }
+  try{o=JSON.parse(text);if(!Array.isArray(o.bookings))throw 0}catch(_){toast('فایل یا متن پشتیبان معتبر نیست');return}
   if(!state.armed||state.text!==text){state.armed=true;state.text=text;btn.textContent=`${fa(o.bookings.length)} نوبت جایگزین داده‌های فعلی می‌شود؛ برای تأیید دوباره بزن`;return}
   try{localStorage.setItem(KEY+'-before-restore',JSON.stringify(S))}catch(_){}
   S=PC.restoreState(S,o,DEF_SETTINGS); // an older backup without pilot data keeps this phone's pilot
@@ -1123,6 +1303,10 @@ function openMenu(){
       <div class="field"><label for="mPct">سهم من از هر فاکتور (درصد)</label><input class="inp ltr" id="mPct" inputmode="numeric" value="${S.settings.sharePct||65}"></div>
       <button class="btn primary" id="mSaveSet">ذخیره‌ی تنظیمات</button>
     </div>
+    ${RET_ON?`<div class="sect"><h3>وقت برگشت</h3>
+      ${S.ret?'<button class="btn" id="mRet">فهرست امروز و جواب‌ها</button><button class="btn" id="mRetCal">یادآور ساعت ۱۰ در تقویم گوشی</button>':''}
+      <button class="btn" id="mRetAdmin">مدیریت وقت برگشت (سجاد)</button>
+    </div>`:''}
     ${PILOT_ON?`<div class="sect"><h3>پایلوت</h3>
       ${S.pilot&&S.pilot.draws.length?'<button class="btn" id="mPilotMsgs">پیام‌های پایلوت و جواب‌ها</button>':''}
       <button class="btn" id="mPilot">مدیریت پایلوت (سجاد)</button>
@@ -1144,6 +1328,9 @@ function openMenu(){
     $('mRefs').addEventListener('click',e=>{const d=e.target.closest('[data-rfdel]');if(!d)return;collectSvcs();S.settings.refs.splice(Number(d.dataset.rfdel),1);save();openMenu()});
     $('mAddSvc').addEventListener('click',()=>{collectSvcs();S.settings.services.push({id:'s'+uid(),label:'خدمت جدید',min:30,price:0});save();openMenu()});
     $('mSaveSet').addEventListener('click',()=>{collectSvcs();{const st=$('mStart').value||'07:00',en=$('mEnd').value||'21:00';if(toMin(en)<=toMin(st)){toast('ساعت پایان کار باید بعد از شروع باشد');return}S.settings.dayStart=st;S.settings.dayEnd=en}{const v=num($('mPct').value);if(v>0&&v<=100)S.settings.sharePct=v};save();closeSheet();render();toast('تنظیمات ذخیره شد')});
+    $('mRet')&&$('mRet').addEventListener('click',()=>{closeSheet(true);openPanel('ret')});
+    $('mRetCal')&&$('mRetCal').addEventListener('click',retCalendar);
+    $('mRetAdmin')&&$('mRetAdmin').addEventListener('click',()=>{closeSheet(true);openPanel('retadmin')});
     $('mPilot')&&$('mPilot').addEventListener('click',()=>{closeSheet(true);openPanel('admin')});
     $('mPilotMsgs')&&$('mPilotMsgs').addEventListener('click',()=>{closeSheet(true);openPanel('msgs')});
     $('mSample')&&$('mSample').addEventListener('click',()=>{makeSamples();save();closeSheet();view=todayIso();render();toast('نوبت‌های نمونه ساخته شد')});
@@ -1187,11 +1374,11 @@ if(S.pilot){const d=PC.newPilot(S.pilot.listDate,S.pilot.createdAt);S.pilot=Obje
 // home: a card only while there is something to do; nothing at all before a list is imported
 function renderPilotHome(){
   const box=$('pilotHome'),p=P();pilotMap=p?PC.linkMap(p):null;
-  if(!p){box.hidden=true;box.innerHTML='';return}
-  let html='';
+  let html=retHome();
+  if(!p){box.innerHTML=html;box.hidden=!html;return}
   const v=PC.todayView(p,todayIso());
   if(v.total&&v.sent<v.total)html+=`<button class="pcard" data-pilot="msgs"><span class="pc1"><span>💬 ${fa(v.total)} پیام امروز · ${fa(v.sent)} ارسال شد</span><span class="go">بفرست ‹</span></span>${barHtml(v.sent,v.total)}</button>`;
-  if(!p.lockedAt){const all=Object.values(p.people),n=all.filter(found).length;
+  if(!p.lockedAt&&!S.ret){const all=Object.values(p.people),n=all.filter(found).length; // «وقت برگشت» replaces this unfinished list
     html+=`<button class="pcard" data-pilot="find"><span class="pc1"><span>🔎 پیدا کردن شماره</span><span class="go">${fa(n)} از ${fa(all.length)} ‹</span></span>${barHtml(n,all.length)}</button>`}
   box.innerHTML=html;box.hidden=!html;
 }
@@ -1209,10 +1396,128 @@ window.addEventListener('popstate',()=>{
 });
 function drawPanel(){
   const r=$('pilotRoot'),k=pStack[pStack.length-1],top=r.scrollTop;r.hidden=false;
-  if(!P()&&k!=='admin'){pStack.length=0;afterPop();return}
-  ({msgs:drawMsgs,find:drawFind,admin:drawAdmin})[k](r);r.scrollTop=top;
+  if(!P()&&(k==='msgs'||k==='find')){pStack.length=0;afterPop();return}
+  ({msgs:drawMsgs,find:drawFind,admin:drawAdmin,ret:drawRet,retadmin:drawRetAdmin,open:drawOpen})[k](r);r.scrollTop=top;
 }
 const panelHead=(title,extra)=>`<header class="ptop"><div class="r"><button class="iconbtn" data-pback aria-label="برگشت"><span dir="ltr">→</span></button><h2>${title}</h2></div>${extra||''}</header>`;
+
+/* ---------- «وقت برگشت» screens — rules live in RETURN-CORE ---------- */
+if(S.ret){const d=RC.newRet(S.ret.createdAt),st=Object.assign(d.settings,S.ret.settings);S.ret=Object.assign(d,S.ret);S.ret.settings=st}
+const RET_REPLY={booked:'نوبت گرفت',later:'بعداً',stop:'نه، پیام نده',failed:'نرسید / شماره غلط'};
+const KIND_FA={gel:'ژل پا',ped:'پدیکور'};
+const retPlan=()=>RC.plan(S.ret,S.bookings,S.customers,todayIso(),svcLabel);
+const retPaused=()=>{const [,m,d]=shamsi(todayIso()).split('/').map(Number);return RC.paused(S.ret.settings,m,d)};
+// two coming days with the most room; when equal, the quiet days of the week (Sat, Sun, Mon) come first
+function freeDays(){
+  const t=todayIso(), l=[1,2,3,4,5,6].map(n=>addDays(t,n)).filter(d=>dateOf(d).getDay()!==5)
+    .map(d=>({d,busy:dayBookings(d).filter(active).reduce((a,b)=>a+dur(b),0),q:[1,2,3,4,5,9,0][dateOf(d).getDay()]}));
+  return l.sort((a,b)=>a.busy-b.busy||a.q-b.q).slice(0,2).sort((a,b)=>a.d<b.d?-1:1).map(x=>faDay(x.d).wd);
+}
+function retHome(){
+  if(!RET_ON)return '';
+  let h='';const open=RC.openBookings(S.bookings,todayIso());
+  if(open.length)h+=`<button class="pcard" data-pilot="open"><span class="pc1"><span>⏳ ${fa(open.length)} نوبت گذشته باز مانده</span><span class="go">ببند ‹</span></span></button>`;
+  if(S.ret&&S.ret.importedAt&&!retPaused()){const v=retPlan();
+    if(v.due.length)h+=`<button class="pcard" data-pilot="ret"><span class="pc1"><span>🔔 ${fa(v.due.length)} نفر وقت برگشتشان رسیده</span><span class="go">ببین ‹</span></span>${v.sentToday?`<span class="small">امروز ${fa(v.sentToday)} پیام فرستاده شد</span>`:''}${barHtml(v.sentToday,v.total)}</button>`}
+  return h;
+}
+// past bookings that were never closed: until then the customer's last visit is unknown
+function drawOpen(r){
+  const l=RC.openBookings(S.bookings,todayIso());
+  r.innerHTML=`<div class="wrap">${panelHead('نوبت‌های باز',`<div class="small">آمد یا نیامد؟ روی هر کدام بزن و «انجام شد»، «لغو شد» یا «نیامد» را ثبت کن.</div>`)}<div class="list">${l.length?l.map(b=>`<button class="prow" data-ob="${b.id}"><div class="pb"><span class="nm">${esc(b.name||(S.customers[b.customer]||{}).name||(b.customer?fa(b.customer):'بدون اسم'))}</span><span class="sub">${faDay(b.date).wd} ${faDay(b.date).short}، ${faTime(b.time)} · ${esc((b.services||[]).map(svcLabel).join(' + '))}</span></div><span class="addph">ثبت ‹</span></button>`).join(''):'<div class="big-done"><div class="ic">✅</div><b>نوبت باز نمانده.</b></div>'}</div></div>`;
+}
+function drawRet(r){
+  if(!S.ret){pStack.length=0;afterPop();return}
+  const v=retPlan(),pend=S.ret.pending&&S.ret.pending.phone,days=freeDays(),t=todayIso();
+  const sent=S.ret.sends.filter(s=>!s.void&&PC.daysBetween(s.date,t)<=30).sort((a,b)=>b.at-a.at), by={};v.all.forEach(p=>by[p.phone]=p);
+  let body='';
+  if(retPaused())body+='<div class="big-done"><div class="ic">🌱</div><b>تا پنجم فروردین پیام دعوت نمی‌رود.</b><span class="small">اسفند معمولاً پر است.</span></div>';
+  else if(!S.ret.settings.salon)body+='<div class="hint">اول «نام سالن» در مدیریت وقت برگشت نوشته شود.</div>';
+  else if(!v.due.length)body+=`<div class="big-done"><div class="ic">✅</div><b>${v.sentToday?'کار امروز تمام شد.':'امروز کسی نیست.'}</b>${v.waiting?`<span class="small">${fa(v.waiting)} نفر دیگر برای روزهای بعد.</span>`:''}</div>`;
+  else{
+    body+=v.due.map(p=>retRow(p,p.phone===pend,days)).join('');
+    if(v.waiting>v.due.length)body+=`<p class="empty-note">${fa(v.waiting-v.due.length)} نفر دیگر برای روزهای بعد.</p>`;
+  }
+  if(v.holdDue)body+=`<div class="ctlbox"><b>${fa(v.holdDue)} نفر</b> گروه مقایسه‌اند و در فهرست نمی‌آیند.</div>`;
+  if(sent.length)body+=`<h3 class="psub">۳۰ روز گذشته (${fa(sent.length)})</h3>`+sent.map(s=>{
+    const p=by[s.phone]||{},back=p.last>s.date?'برگشت ✓':p.future?'نوبت دارد ✓':'';
+    return `<button class="prow" data-rs="${s.phone}" data-rd="${s.date}"><div class="pb"><span class="nm">${esc(s.name||fa(s.phone))}</span><span class="sub">✓ ${faDay(s.date).short} فرستاده شد</span></div><span class="rpill${back||s.reply?'':' empty'}">${back||(s.reply?RET_REPLY[s.reply]:'جواب؟')}</span></button>`}).join('');
+  body+='<button class="btn" data-rcal>یادآور ساعت ۱۰ در تقویم گوشی</button>';
+  r.innerHTML=`<div class="wrap">${panelHead('وقت برگشت',v.total?`<div class="small"><b>${fa(v.sentToday)} از ${fa(v.total)}</b> امروز فرستاده شد</div>${barHtml(v.sentToday,v.total,!v.due.length)}`:'')}<div class="list">${body}</div></div>`;
+}
+function retRow(p,pending,days){
+  const msg=RC.message(S.ret,p,days);
+  return `<div class="prow${pending?' pend':''}" data-rp="${p.phone}"><div class="pb"><span class="nm">${esc(p.name||fa(p.phone))}</span><span class="sub">${KIND_FA[p.kind]} · ${p.visits>1?fa(p.visits)+' بار آمده':'یک بار آمده'} · ${fa(p.d)} روز گذشته</span>${p.note?`<span class="note">${esc(p.note)}</span>`:''}</div>
+    <details style="flex-basis:100%"><summary>متن پیام</summary><div class="full-msg">${esc(msg)}</div></details>
+    ${pending?'<div class="askrow"><span>فرستادی؟</span><button class="btn ok" data-ract="yes">بله</button><button class="btn" data-ract="no">نه</button></div>':
+    `<div class="racts"><a class="sendbtn" href="${esc(PC.smsHref(retSmsTo(p),msg,isIOS()))}" data-ract="open">ارسال</a><button class="btn" data-ract="came">آمده بود</button><button class="btn" data-ract="later">بعداً</button><button class="btn bad" data-ract="stop">پیام نده</button></div>`}</div>`;
+}
+function retAct(phone,act){
+  const p=retPlan().all.find(x=>x.phone===phone),t=todayIso(),now=Date.now();if(!p)return;
+  const done=m=>{save();drawPanel();toast(m)};
+  if(act==='open'){S.ret.pending={phone,at:now};save();setTimeout(()=>{if(pStack[pStack.length-1]==='ret')drawPanel()},600);return}
+  if(act==='yes'||act==='no'){S.ret.pending=null;if(act==='yes'&&p.why==='due')RC.send(S.ret,p,t,now);done(act==='yes'?'ثبت شد':'ثبت نشد');return}
+  if(act==='later'){RC.snooze(S.ret,p,addDays(t,7));done('هفته‌ی بعد دوباره می‌آید');return}
+  if(act==='stop'){RC.setNoMsg(S.ret,p,true);done('دیگر در فهرست نمی‌آید');return}
+  if(act==='came')openSheet(`<div class="sheethead"><h2>${esc(p.name||fa(phone))} کی آمده بود؟</h2><button class="iconbtn" data-close aria-label="بستن">✕</button></div>
+    <div class="menu-btns">${[[3,'همین هفته'],[10,'هفته‌ی قبل'],[21,'دو تا چهار هفته پیش']].map(([n,l])=>`<button class="btn wide" data-cd="${n}">${l}</button>`).join('')}</div>
+    <span class="small">فقط موعد بعدی‌اش را درست می‌کند؛ مبلغی ثبت نمی‌شود.</span>`,sh=>sh.querySelectorAll('[data-cd]').forEach(b=>b.addEventListener('click',()=>{
+      RC.came(S.ret,p,addDays(t,-Number(b.dataset.cd)));closeSheet();done('موعد بعدی از نو حساب شد')})));
+}
+function askRet(){
+  const q=S.ret&&S.ret.pending;if(!RET_ON||!q)return;
+  const p=retPlan().due.find(x=>x.phone===q.phone);
+  if(!p||Date.now()-q.at>6*36e5){S.ret.pending=null;save();return}
+  if(pStack[pStack.length-1]!=='ret')openPanel('ret');else drawPanel();
+}
+function openRetReply(phone,date){
+  const s=RC.sendOf(S.ret,phone,date);if(!s)return;
+  openSheet(`<div class="sheethead"><h2>${esc(s.name||fa(phone))}</h2><button class="iconbtn" data-close aria-label="بستن">✕</button></div>
+    <div class="small">✓ ${faDay(date).short} فرستاده شد</div>
+    <div class="field"><span class="flabel">جوابش چی بود؟</span><div class="grid2 replies">${RC.REPLIES.map(k=>`<button class="btn${s.reply===k?' primary':''}" data-r="${k}">${RET_REPLY[k]}</button>`).join('')}</div></div>
+    <details><summary>اشتباهی «فرستادم» زده‌ام</summary><div class="menu-btns" style="margin-top:8px"><button class="btn bad" id="rrUn">فرستاده نشده بود</button></div></details>`,sh=>{
+    const fin=m=>{save();closeSheet();drawPanel();toast(m)};
+    sh.querySelectorAll('[data-r]').forEach(b=>b.addEventListener('click',()=>{RC.reply(S.ret,phone,date,b.dataset.r,Date.now());fin('ثبت شد: '+RET_REPLY[b.dataset.r])}));
+    $('rrUn').addEventListener('click',()=>{RC.unsend(S.ret,phone,date,Date.now());fin('اصلاح شد')});
+  });
+}
+async function retCalendar(){
+  const f=new File([RC.ics(todayIso(),location.origin+location.pathname,Date.now())],'daftar-yadavar.ics',{type:'text/calendar'});
+  if(await shareOrDownload(f,'یادآور تقویم'))toast('فایل را با «تقویم» باز کن و ذخیره را بزن');
+}
+let retPrev=null,retDone=null;
+function drawRetAdmin(r){
+  const ret=S.ret,x=retPrev&&retPrev.res;let h='<section class="sect" style="border-top:none"><h3>فهرست مشتری‌ها</h3>';
+  if(ret&&ret.importedAt){const v=retPlan(),c={};v.all.forEach(p=>c[p.why]=(c[p.why]||0)+1);
+    h+=`<div class="dayend">${[['due','موعدشان رسیده'],['hold','موعدشان رسیده، گروه مقایسه'],['before','هنوز زود است'],['sent','پیام این دوره رفته'],['future','نوبت دارند'],['open','نوبت گذشته‌شان باز مانده'],['snooze','«بعداً»'],['nomsg','«پیام نده»'],['badphone','شماره غلط'],['after','از موعد خیلی گذشته']].filter(k=>c[k[0]]).map(([k,l])=>`<div class="r"><span>${l}</span><span>${fa(c[k])}</span></div>`).join('')}<div class="r big"><span>جمع</span><span>${fa(v.all.length)}</span></div></div>`}
+  if(retDone)h+=`<div class="hint">${fa(retDone.added)} نفر تازه، ${fa(retDone.updated)} نفر به‌روز شد.</div>`;
+  if(x){const ok=!x.fail&&!x.missing.length&&x.people.length;
+    h+=`<div class="dayend"><b>${esc(retPrev.name)}</b>${x.fail?'<div class="clash">این فایل خوانده نشد. فایل اکسل (xlsx) یا CSV بده.</div>':x.missing.length?`<div class="clash">این ستون‌ها پیدا نشد: ${x.missing.map(esc).join('، ')}</div>`:
+      `<div class="r"><span>نفر</span><span>${fa(x.people.length)}</span></div><div class="r"><span>گروه مقایسه</span><span>${fa(x.people.filter(p=>p.hold).length)}</span></div>`}
+      ${x.dupes.length?`<div class="clash">${fa(x.dupes.length)} شماره‌ی تکراری؛ فقط ردیف اول هر شماره وارد می‌شود.</div>`:''}${x.errors.length?`<div class="clash">${fa(x.errors.length)} ردیف وارد نمی‌شود:</div><div class="hist">${x.errors.slice(0,6).map(e=>`<span>ردیف ${fa(e.line)}: ${e.msg}</span>`).join('')}</div>`:''}
+      <div class="grid2"><button class="btn" id="raNo">انصراف</button><button class="btn primary" id="raYes"${ok?'':' disabled'}>وارد کن</button></div></div>`}
+  else h+=`<label class="btn filebtn">${ret&&ret.importedAt?'به‌روزرسانی با فایل تازه':'انتخاب فایل اکسل یا CSV'}<input type="file" id="raFile" accept=".xlsx,.csv,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>`;
+  h+='</section>';
+  if(ret){const st=ret.settings,no=Object.values(ret.people).filter(p=>p.noMsg||p.badPhone);
+    h+=`<section class="sect"><h3>تنظیمات</h3><div class="field"><label for="raSalon">نام سالن (در متن پیام)</label><input class="inp" id="raSalon" value="${esc(st.salon)}" autocomplete="off"></div>
+      <div class="field"><label for="raCap">بیشترین پیام در روز</label><input class="inp ltr" id="raCap" inputmode="numeric" value="${fa(st.cap)}"></div>
+      <label class="chk"><input type="checkbox" id="raPause"${st.pauseEsfand?' checked':''}><span>در اسفند و پنج روز اول فروردین پیام نرود</span></label>
+      ${[['gel','متن ژل پا'],['ped2','متن پدیکور، مشتری تکراری'],['ped1','متن پدیکور، یک بار آمده']].map(([k,l])=>`<div class="field"><label for="ra_${k}">${l}</label><textarea class="inp tpl" id="ra_${k}">${esc(st.tpl[k]||RC.TPL[k])}</textarea></div>`).join('')}
+      <span class="small">[نام]، [نام سالن] و [روزها] (دو روز خلوت پیش رو) خودکار پر می‌شوند.</span><button class="btn primary" id="raSave">ذخیره</button></section>
+      ${no.length?`<section class="sect"><h3>پیام نمی‌گیرند (${fa(no.length)})</h3>${no.map(p=>`<div class="prow"><div class="pb"><span class="nm">${esc(p.name||fa(p.phone))}</span><span class="sub">${p.badPhone?'شماره غلط':'«پیام نده»'}</span></div><button class="btn" data-raun="${p.phone}">برگرداندن</button></div>`).join('')}</section>`:''}`}
+  r.innerHTML=`<div class="wrap">${panelHead('وقت برگشت · مدیریت')}<div class="list">${h}</div></div>`;
+  const on=(id,ev,fn)=>{const e=$(id);e&&e.addEventListener(ev,fn)};
+  on('raFile','change',async e=>{const file=e.target.files&&e.target.files[0];if(!file)return;let res;
+    try{const buf=new Uint8Array(await file.arrayBuffer());res=RC.readRows(buf[0]===0x50&&buf[1]===0x4B?await PC.readXlsx(buf):PC.parseCsv(new TextDecoder('utf-8').decode(buf)))}
+    catch(_){res={people:[],errors:[],dupes:[],missing:[],fail:true}}
+    retPrev={name:file.name,res};drawPanel()});
+  on('raNo','click',()=>{retPrev=null;drawPanel()});
+  on('raYes','click',()=>{if(!S.ret){try{if(!localStorage.getItem(KEY+'-before-return'))localStorage.setItem(KEY+'-before-return',JSON.stringify(S))}catch(_){}S.ret=RC.newRet(Date.now())}
+    retDone=RC.importList(S.ret,retPrev.res.people,Date.now());retPrev=null;save();drawPanel();toast('فهرست وارد شد')});
+  on('raSave','click',()=>{const c=num($('raCap').value);if(!(c>=1&&c<=100)){toast('بیشترین پیام در روز بین ۱ و ۱۰۰');return}
+    const st=S.ret.settings;st.salon=$('raSalon').value.trim();st.cap=c;st.pauseEsfand=$('raPause').checked;['gel','ped2','ped1'].forEach(k=>st.tpl[k]=$('ra_'+k).value.trim()||RC.TPL[k]);save();drawPanel();toast('ذخیره شد')});
+  r.querySelectorAll('[data-raun]').forEach(b=>b.addEventListener('click',()=>{const p=S.ret.people[b.dataset.raun];p.noMsg=false;p.badPhone=false;save();drawPanel();toast('به فهرست برگشت')}));
+}
 
 /* today's messages (Mojgan): message arm only, controls are just a number (I1) */
 function drawMsgs(r){
@@ -1485,6 +1790,10 @@ function openDraw(){
   });
 }
 $('pilotRoot').addEventListener('click',e=>{
+  const ob=e.target.closest('[data-ob]');if(ob){openActions(ob.dataset.ob);return}
+  const ra=e.target.closest('[data-ract]');if(ra){retAct(ra.closest('[data-rp]').dataset.rp,ra.dataset.ract);return}
+  const rs=e.target.closest('[data-rs]');if(rs){openRetReply(rs.dataset.rs,rs.dataset.rd);return}
+  if(e.target.closest('[data-rcal]')){retCalendar();return}
   if(e.target.closest('[data-pback]')){panelBack();return}
   const op=e.target.closest('[data-open]');if(op){openPanel(op.dataset.open);return}
   const ff=e.target.closest('[data-ff]');if(ff){findFilter=ff.dataset.ff;drawPanel();return}
@@ -1494,7 +1803,7 @@ $('pilotRoot').addEventListener('click',e=>{
   const pr=e.target.closest('[data-person]');if(pr)openPerson(pr.dataset.person);
 });
 $('pilotHome').addEventListener('click',e=>{const c=e.target.closest('[data-pilot]');if(c)openPanel(c.dataset.pilot)});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')askPending()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){if(FX.duePrices(S,todayIso())){save();if(!$('sheetRoot').innerHTML)render()}askPending();askRet()}});
 
 /* ---------- toast + wiring ---------- */
 let tt;function toast(m){const el=$('toast');el.textContent=m;el.hidden=false;clearTimeout(tt);tt=setTimeout(()=>el.hidden=true,2200)}
@@ -1530,9 +1839,10 @@ if('serviceWorker' in navigator&&location.protocol!=='file:'){
   // a new version took over: reload once, but never while a form is open
   navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!hadCtl)return;const go=()=>{if($('sheetRoot').innerHTML){setTimeout(go,3000);return}location.reload()};go()});
 }
-window.__daftar={normCustomer,shamsi,faDay,csv,state:()=>S,dur,PC};
+window.__daftar={normCustomer,shamsi,faDay,csv,state:()=>S,dur,PC,RC,FX,retPlan};
+if(FX.duePrices(S,todayIso()))save();
 render();
-askPending();
+askPending();askRet();
 })();
 </script>
 </body>
