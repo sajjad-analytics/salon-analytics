@@ -404,7 +404,7 @@ console.log(`B ok: ${msgN} messages sent with ${taps} taps in ${((Date.now() - t
     [...Array(20)].map((_, i) => ['سارا آزمون ' + (i + 1), '0912000' + pad(0) + pad(i), ago(36 + i), 2, 'ژل', i >= 16 ? 'مقایسه' : 'پیام', i === 5 ? 'شماره بررسی شود' : ''].join(',')).join('\n');
   await pr.click('#menuBtn'); await pr.click('#mRetAdmin');
   await pr.setInputFiles('#raFile', {name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from('﻿' + list)});
-  await pr.click('#raYes'); await pr.fill('#raSalon', 'سالن ساختگی'); await pr.fill('#raCap', '10'); await pr.click('#raSave');
+  await pr.click('#raYes'); await pr.fill('#raSalon', 'سالن ساختگی'); await pr.fill('#raCap', '10'); assert.ok((await pr.inputValue('#raTpl')).includes('[خدمت]')); await pr.click('#raSave');
   await noHScroll(pr, 'return admin'); await shot(pr, '12-return-admin'); await back(pr);
   assert.ok((await pr.textContent('#pilotHome [data-pilot="ret"]')).includes('۱۰ نفر'));
   await shot(pr, '13-return-home');
@@ -415,7 +415,7 @@ console.log(`B ok: ${msgN} messages sent with ${taps} taps in ${((Date.now() - t
   let ps = await phones();
   assert.equal(ps.length, 10); assert.ok(!ps.includes('09120000001') && !ps.includes('09120000002'), 'open and future bookings stay off');
   const href = decodeURIComponent(await pr.getAttribute('#pilotRoot [data-ract="open"]', 'href'));
-  assert.ok(href.startsWith('sms:' + ps[0]) && href.includes('سلام سارا جان'), href); assert.ok(!href.includes('['), href);
+  assert.ok(href.startsWith('sms:' + ps[0]) && href.includes('سلام سارا جان'), href); assert.ok(!href.includes('['), href); assert.ok(href.includes('بیشتر از یه ماه از ژل پات گذشته') && !href.includes('ناخن'), href);
   await noHScroll(pr, 'return list'); await shot(pr, '14-return-list');
   const tapOpen = () => pr.evaluate(() => { const a = document.querySelector('#pilotRoot [data-ract="open"]'); a.addEventListener('click', e => e.preventDefault(), {once: true}); a.click() });
   await tapOpen(); await pr.clock.runFor(700);

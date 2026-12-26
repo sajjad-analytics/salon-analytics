@@ -692,14 +692,20 @@ return {latin,normCustomer,normPhone,normName,daysBetween,addDaysIso,jalaliToIso
 const RC=(function(){
 // days since the last visit: [first day of the reminder, last day], by last service and number of visits (1 / 2+)
 const RULE={gel:{1:[35,90],2:[35,90]},ped:{1:[60,120],2:[45,120]}};
-const PED=/پدیکور|پلاژن|ا(?:و)?رتونیل|پارافین|ناخن تو/;
-const kindOf=labels=>{const l=(labels||[]).join('+');return !PED.test(l)&&/ژل/.test(l)?'gel':'ped'};
+// what the last foot service was: gel, ped, both, other (ortonyx, plasma…); '' = not foot work, so it neither starts nor restarts a cycle
+const NOFOOT=/مانیکور|ریمو|زانو|دست|کرم|مواد|(?:کاشت|ترمیم) ناخن|^لاک$|لمینت|فیشیال|مژه|کوتاهی|ارنج/, ONFOOT=/(?:^|\s)پا(?:\s|$)/;
+const whatOf=labels=>{
+  const all=(labels||[]).filter(Boolean), l=all.filter(x=>ONFOOT.test(x)||!NOFOOT.test(x));if(!l.length)return all.length?'':'other';
+  const ped=l.some(x=>/پدیکور/.test(x)), gel=l.some(x=>/ژل/.test(x));
+  return ped&&gel?'both':ped?'ped':gel&&l.every(x=>/ژل|شصت/.test(x))?'gel':'other';
+};
+const kindOf=labels=>whatOf(labels)==='gel'?'gel':'ped'; // the cycle: gel alone has its own, everything else follows pedicure
 const holdOf=phone=>parseInt(PC.fnv1a('ret|'+phone),16)%5===0;
-const TPL={
-  gel:'سلام [نام] جان، مژگانم از سالن [نام سالن]. یه مدتی از ژل پات گذشته و وقت تمدیدشه. اگه برای ناخن میای، بگو همون روز ژل پات رو هم هماهنگ کنم که دو بار نیای. اگه دوست نداری از این پیام‌ها بگیری فقط بنویس «نه».',
-  ped2:'سلام [نام] جان، مژگانم. یه مدتی از پدیکور قبلیت گذشته. [روزها] وقت خالی خوب دارم؛ اگه خواستی بگو برات نگه دارم. اگه دوست نداری از این پیام‌ها بگیری فقط بنویس «نه».',
-  ped1:'سلام [نام] جان، مژگانم از سالن [نام سالن]. خوشحال می‌شم دوباره ببینمت. [روزها] وقت دارم؛ اگه خواستی همون روز ژل پا هم برات می‌زنم. اگه دوست نداری از این پیام‌ها بگیری فقط بنویس «نه».'};
-const newRet=ts=>({v:1,createdAt:ts,importedAt:null,settings:{salon:'',cap:15,pauseEsfand:true,tpl:Object.assign({},TPL)},people:{},sends:[],pending:null});
+const TPL='سلام [نام] جان، مژگانم، پدیکوریست سالن [نام سالن]. تقویمم رو نگاه می‌کردم، دیدم [مدت] از [خدمت] گذشته و وقتشه. [روزها] وقت دارم، خواستی بگو برات نگه دارم. اگه پیام نمی‌خوای، بنویس «پیام نده».';
+const YOURS={gel:'ژل پات',ped:'پدیکورت',both:'پدیکور و ژل پات',other:'آخرین مراجعه‌ت'};
+const AGO=[[105,'بیشتر از سه ماه'],[90,'سه ماه'],[75,'دو ماه و نیم'],[60,'دو ماه'],[45,'یه ماه و نیم'],[31,'بیشتر از یه ماه']]; // never more than has really passed
+const agoOf=d=>(AGO.find(x=>d>=x[0])||[0,'یه مدتی'])[1];
+const newRet=ts=>({v:1,createdAt:ts,importedAt:null,settings:{salon:'',cap:15,pauseEsfand:true,tpl:{}},people:{},sends:[],pending:null});
 
 /* the list file: columns found by name */
 const COLS={name:'نام مشتری',phone:'شماره تلفن',alts:'شماره‌های دیگر',last:'آخرین مراجعه (شمسی)',visits:'تعداد مراجعه',kind:'گروه خدمت',arm:'گروه',note:'یادداشت بازبینی'};
@@ -717,23 +723,26 @@ function readRows(rows){
     if(!phone)return bad('شماره‌ی موبایل ندارد');
     const last=PC.parseDate(get(r,'last'));if(!last)return bad('تاریخ آخرین مراجعه خوانده نشد');
     const visits=Number(PC.latin(get(r,'visits')));if(!(visits>=1))return bad('تعداد مراجعه عدد نیست');
-    const kd=hk(get(r,'kind')), kind=kd==='ژل'?'gel':kd==='پدیکور'?'ped':'';if(!kind)return bad('گروه خدمت باید «ژل» یا «پدیکور» باشد');
+    const what={[hk('ژل')]:'gel',[hk('پدیکور')]:'ped',[hk('پدیکور و ژل')]:'both',[hk('درمانی')]:'other'}[hk(get(r,'kind'))];if(!what)return bad('گروه خدمت باید «ژل»، «پدیکور»، «پدیکور و ژل» یا «درمانی» باشد');
     if(seen[phone]){out.dupes.push(name);return}
     seen[phone]=1;
     const arm=hk(get(r,'arm'));
-    out.people.push({phone,name,alts:get(r,'alts').split(/[\/،,;|]+/).map(PC.normPhone).filter(x=>x&&x!==phone),last,visits:Math.round(visits),kind,
+    out.people.push({phone,name,alts:get(r,'alts').split(/[\/،,;|]+/).map(PC.normPhone).filter(x=>x&&x!==phone),last,visits:Math.round(visits),kind:what==='gel'?'gel':'ped',what,
       hold:arm===hk('مقایسه')?true:arm===hk('پیام')?false:null,note:get(r,'note')});
   });
   return out;
 }
 const rec=(ret,p)=>ret.people[p.phone]||(ret.people[p.phone]={phone:p.phone,name:p.name||'',alts:[],last:'',visits:0,kind:'',hold:p.hold==null?holdOf(p.phone):p.hold,note:'',noMsg:false,snooze:'',came:'',src:'app'});
 // the group a person got the first time stays; answers and sends are never touched
-function importList(ret,people,ts){
+// replace: the list is a corrected one, so its last visit wins even when it is earlier; last '' = no foot service so far, off the list
+function importList(ret,people,ts,replace){
   const s={added:0,updated:0};
   for(const x of people){
     const cur=ret.people[x.phone];
+    if(!cur&&!x.last)continue;
     if(!cur){ret.people[x.phone]=Object.assign({},x,{hold:x.hold==null?holdOf(x.phone):x.hold,noMsg:false,snooze:'',came:'',src:'list'});s.added++;continue}
-    if(x.last>=(cur.last||''))Object.assign(cur,{last:x.last,visits:Math.max(x.visits,cur.visits||0),kind:x.kind});
+    if(replace)Object.assign(cur,{last:x.last,visits:x.visits,kind:x.kind,what:x.what});
+    else if(x.last>=(cur.last||''))Object.assign(cur,{last:x.last,visits:Math.max(x.visits,cur.visits||0),kind:x.kind,what:x.what});
     cur.name=x.name||cur.name;cur.note=x.note;cur.alts=[...new Set([...(cur.alts||[]),...x.alts])];s.updated++;
   }
   ret.importedAt=ts;return s;
@@ -752,9 +761,11 @@ function plan(ret,bookings,customers,today,labelOf){
     const p=by[k]||(by[k]={phone:k,name:nm,alts:[],last:'',visits:0,kind:'',hold:holdOf(k),note:'',noMsg:false,snooze:'',came:'',src:'app',future:false,openAt:''});
     if(!p.name)p.name=nm;
     if(b.status==='done'&&b.date<=today){
-      const labels=(b.services||[]).map(labelOf);
-      if(b.date>p.last){p.last=b.date;p.visits++;p.kind=kindOf(labels);p.inApp=b.date}
-      else if(b.date===p.inApp&&kindOf(labels)==='ped')p.kind='ped'; // a second service booked separately on the same day
+      const labels=(b.services||[]).map(labelOf);if(!whatOf(labels))continue;
+      if(b.date>p.last){p.last=b.date;p.visits++;p.inApp=b.date;p.labels=labels}
+      else if(b.date===p.inApp)p.labels=p.labels.concat(labels); // a second service booked separately on the same day
+      else continue;
+      p.what=whatOf(p.labels);p.kind=kindOf(p.labels);
     }else if(b.status==='booked'){if(b.date>=today)p.future=true;else p.openAt=b.date}
   }
   const sent={};for(const s of live(ret))if(!sent[s.phone]||s.date>sent[s.phone])sent[s.phone]=s.date;
@@ -772,7 +783,7 @@ function plan(ret,bookings,customers,today,labelOf){
 const paused=(set,jm,jd)=>!!set.pauseEsfand&&(jm===12||(jm===1&&jd<=5)); // full weeks before Nowruz, and the closed days after it
 
 /* what Mojgan does with a row */
-function send(ret,p,today,ts){rec(ret,p);ret.sends.push({phone:p.phone,name:p.name,date:today,at:ts,kind:p.kind,visits:p.visits,last:p.last,d:p.d,reply:'',replyAt:null})}
+function send(ret,p,today,ts){rec(ret,p);ret.sends.push({phone:p.phone,name:p.name,date:today,at:ts,kind:p.kind,what:p.what||p.kind,visits:p.visits,last:p.last,d:p.d,reply:'',replyAt:null})}
 const sendOf=(ret,phone,date)=>live(ret).find(s=>s.phone===phone&&s.date===date);
 function unsend(ret,phone,date,ts){const s=sendOf(ret,phone,date);if(s){s.void=true;s.voidAt=ts}}
 const REPLIES=['booked','later','stop','failed'];
@@ -786,8 +797,8 @@ const setNoMsg=(ret,p,v)=>{rec(ret,p).noMsg=!!v};
 const snooze=(ret,p,until)=>{rec(ret,p).snooze=until};
 const came=(ret,p,date)=>{rec(ret,p).came=date};
 function message(ret,p,days){
-  const t=ret.settings.tpl||{}, k=p.kind==='gel'?'gel':p.visits>=2?'ped2':'ped1', n=PC.firstName(p.name);
-  return (t[k]||TPL[k]).replace(/ ?\[نام\] جان/g,n?' '+n+' جان':'').replace(/\[نام\]/g,n).replace(/\[نام سالن\]/g,ret.settings.salon||'').replace(/\[روزها\]/g,(days||[]).join(' و ')||'این هفته');
+  const n=PC.firstName(p.name);
+  return ((ret.settings.tpl||{}).all||TPL).replace(/\[مدت\]/g,agoOf(p.d)).replace(/\[خدمت\]/g,YOURS[p.what||p.kind]).replace(/ ?\[نام\] جان/g,n?' '+n+' جان':'').replace(/\[نام\]/g,n).replace(/\[نام سالن\]/g,ret.settings.salon||'').replace(/\[روزها\]/g,(days||[]).join(' و ')||'این هفته');
 }
 
 /* an amount far from what the same services usually cost: returns the usual amount, -1 for «far too small», 0 when it looks fine */
@@ -807,7 +818,7 @@ function ics(today,url,now){
     'DTSTART:'+d.replace(/-/g,'')+'T100000','DURATION:PT15M','RRULE:FREQ=WEEKLY;BYDAY=SA,SU,MO,TU,WE,TH','SUMMARY:دفتر نوبت: وقت برگشت','URL:'+url,
     'BEGIN:VALARM','ACTION:DISPLAY','TRIGGER:PT0M','DESCRIPTION:دفتر نوبت: وقت برگشت','END:VALARM','END:VEVENT','END:VCALENDAR',''].join('\r\n');
 }
-return {RULE,TPL,COLS,kindOf,holdOf,newRet,readRows,importList,openBookings,plan,paused,send,unsend,sendOf,REPLIES,reply,setNoMsg,snooze,came,message,oddAmount,ics};
+return {RULE,TPL,COLS,whatOf,kindOf,agoOf,holdOf,newRet,readRows,importList,openBookings,plan,paused,send,unsend,sendOf,REPLIES,reply,setNoMsg,snooze,came,message,oddAmount,ics};
 })();
 /* RETURN-CORE END */
 /* FIX-CORE START */
@@ -828,8 +839,11 @@ function apply(S,f,today,ts){
     if(c.remove)l.splice(i,1);else Object.assign(l[i],c.set);tick(true);
   }
   if(f.prices&&!(S.settings.pricesDone||[]).includes(f.prices.from))S.settings.priceNext=f.prices;
-  if(f.ret){if(!S.ret)S.ret=RC.newRet(ts);RC.importList(S.ret,f.ret.people,ts);if(!S.ret.settings.salon)S.ret.settings.salon=f.ret.salon||''}
-  return {done,skipped};
+  let list=false; // an older list never overwrites a newer one
+  if(f.ret){if(!S.ret)S.ret=RC.newRet(ts);const v=f.ret.v||0;
+    if(v>=(S.ret.listV||0)){list=true;RC.importList(S.ret,f.ret.people,ts,!!f.ret.replace);if(v)S.ret.listV=v}
+    if(!S.ret.settings.salon)S.ret.settings.salon=f.ret.salon||''}
+  return {done,skipped,list};
 }
 // prices announced for a later day become the default prices on that day, once
 function duePrices(S,today){
@@ -1283,7 +1297,7 @@ async function shareOrDownload(file,label){
 function restoreFrom(text,btn,state){
   let o;try{o=JSON.parse(text)}catch(_){}
   if(FX.isFix(o,KEY)){
-    if(!state.armed||state.text!==text){const r=FX.apply(JSON.parse(JSON.stringify(S)),o,todayIso(),Date.now());state.armed=true;state.text=text;btn.textContent=`${fa(r.done)} اصلاح انجام می‌شود؛ نوبت‌های دیگر دست نمی‌خورند. برای تأیید بزن`;return}
+    if(!state.armed||state.text!==text){const r=FX.apply(JSON.parse(JSON.stringify(S)),o,todayIso(),Date.now());state.armed=true;state.text=text;btn.textContent=`${fa(r.done)} اصلاح${r.list?' و تازه شدن فهرست «وقت برگشت»':''} انجام می‌شود؛ نوبت‌های دیگر دست نمی‌خورند. برای تأیید بزن`;return}
     try{localStorage.setItem(KEY+'-before-restore',JSON.stringify(S))}catch(_){}
     const r=FX.apply(S,o,todayIso(),Date.now());FX.duePrices(S,todayIso());save();closeSheet();render();toast(`${fa(r.done)} اصلاح انجام شد`);return;
   }
@@ -1436,7 +1450,7 @@ const panelHead=(title,extra)=>`<header class="ptop"><div class="r"><button clas
 /* ---------- «وقت برگشت» screens — rules live in RETURN-CORE ---------- */
 if(S.ret){const d=RC.newRet(S.ret.createdAt),st=Object.assign(d.settings,S.ret.settings);S.ret=Object.assign(d,S.ret);S.ret.settings=st}
 const RET_REPLY={booked:'نوبت گرفت',later:'بعداً',stop:'نه، پیام نده',failed:'نرسید / شماره غلط'};
-const KIND_FA={gel:'ژل پا',ped:'پدیکور'};
+const WHAT_FA={gel:'ژل پا',ped:'پدیکور',both:'پدیکور و ژل پا',other:'کار درمانی پا'};
 const retPlan=()=>RC.plan(S.ret,S.bookings,S.customers,todayIso(),svcLabel);
 const retPaused=()=>{const [,m,d]=shamsi(todayIso()).split('/').map(Number);return RC.paused(S.ret.settings,m,d)};
 // two coming days with the most room; when equal, the quiet days of the week (Sat, Sun, Mon) come first
@@ -1479,7 +1493,7 @@ function drawRet(r){
 }
 function retRow(p,pending,days){
   const msg=RC.message(S.ret,p,days);
-  return `<div class="prow${pending?' pend':''}" data-rp="${p.phone}"><div class="pb"><span class="nm">${esc(p.name||fa(p.phone))}</span><span class="sub">${KIND_FA[p.kind]} · ${p.visits>1?fa(p.visits)+' بار آمده':'یک بار آمده'} · ${fa(p.d)} روز گذشته</span>${p.note?`<span class="note">${esc(p.note)}</span>`:''}</div>
+  return `<div class="prow${pending?' pend':''}" data-rp="${p.phone}"><div class="pb"><span class="nm">${esc(p.name||fa(p.phone))}</span><span class="sub">${WHAT_FA[p.what||p.kind]} · ${p.visits>1?fa(p.visits)+' بار آمده':'یک بار آمده'} · ${fa(p.d)} روز گذشته</span>${p.note?`<span class="note">${esc(p.note)}</span>`:''}</div>
     <details style="flex-basis:100%"><summary>متن پیام</summary><div class="full-msg">${esc(msg)}</div></details>
     ${pending?'<div class="askrow"><span>فرستادی؟</span><button class="btn ok" data-ract="yes">بله</button><button class="btn" data-ract="no">نه</button></div>':
     `<div class="racts"><a class="sendbtn" href="${esc(PC.smsHref(retSmsTo(p),msg,isIOS()))}" data-ract="open">ارسال</a><button class="btn" data-ract="came">آمده بود</button><button class="btn" data-ract="later">بعداً</button><button class="btn bad" data-ract="stop">پیام نده</button></div>`}</div>`;
@@ -1534,8 +1548,8 @@ function drawRetAdmin(r){
     h+=`<section class="sect"><h3>تنظیمات</h3><div class="field"><label for="raSalon">نام سالن (در متن پیام)</label><input class="inp" id="raSalon" value="${esc(st.salon)}" autocomplete="off"></div>
       <div class="field"><label for="raCap">بیشترین پیام در روز</label><input class="inp ltr" id="raCap" inputmode="numeric" value="${fa(st.cap)}"></div>
       <label class="chk"><input type="checkbox" id="raPause"${st.pauseEsfand?' checked':''}><span>در اسفند و پنج روز اول فروردین پیام نرود</span></label>
-      ${[['gel','متن ژل پا'],['ped2','متن پدیکور، مشتری تکراری'],['ped1','متن پدیکور، یک بار آمده']].map(([k,l])=>`<div class="field"><label for="ra_${k}">${l}</label><textarea class="inp tpl" id="ra_${k}">${esc(st.tpl[k]||RC.TPL[k])}</textarea></div>`).join('')}
-      <span class="small">[نام]، [نام سالن] و [روزها] (دو روز خلوت پیش رو) خودکار پر می‌شوند.</span><button class="btn primary" id="raSave">ذخیره</button></section>
+      <div class="field"><label for="raTpl">متن پیام</label><textarea class="inp tpl" id="raTpl">${esc((st.tpl||{}).all||RC.TPL)}</textarea></div>
+      <span class="small">[نام]، [نام سالن]، [خدمت] (آخرین کار پای هر نفر)، [مدت] (زمان گذشته از آن) و [روزها] (دو روز خلوت پیش رو) خودکار پر می‌شوند.</span><button class="btn primary" id="raSave">ذخیره</button></section>
       ${no.length?`<section class="sect"><h3>پیام نمی‌گیرند (${fa(no.length)})</h3>${no.map(p=>`<div class="prow"><div class="pb"><span class="nm">${esc(p.name||fa(p.phone))}</span><span class="sub">${p.badPhone?'شماره غلط':'«پیام نده»'}</span></div><button class="btn" data-raun="${p.phone}">برگرداندن</button></div>`).join('')}</section>`:''}`}
   r.innerHTML=`<div class="wrap">${panelHead('وقت برگشت · مدیریت')}<div class="list">${h}</div></div>`;
   const on=(id,ev,fn)=>{const e=$(id);e&&e.addEventListener(ev,fn)};
@@ -1547,7 +1561,7 @@ function drawRetAdmin(r){
   on('raYes','click',()=>{if(!S.ret){try{if(!localStorage.getItem(KEY+'-before-return'))localStorage.setItem(KEY+'-before-return',JSON.stringify(S))}catch(_){}S.ret=RC.newRet(Date.now())}
     retDone=RC.importList(S.ret,retPrev.res.people,Date.now());retPrev=null;save();drawPanel();toast('فهرست وارد شد')});
   on('raSave','click',()=>{const c=num($('raCap').value);if(!(c>=1&&c<=100)){toast('بیشترین پیام در روز بین ۱ و ۱۰۰');return}
-    const st=S.ret.settings;st.salon=$('raSalon').value.trim();st.cap=c;st.pauseEsfand=$('raPause').checked;['gel','ped2','ped1'].forEach(k=>st.tpl[k]=$('ra_'+k).value.trim()||RC.TPL[k]);save();drawPanel();toast('ذخیره شد')});
+    const st=S.ret.settings;st.salon=$('raSalon').value.trim();st.cap=c;st.pauseEsfand=$('raPause').checked;const x=$('raTpl').value.trim();st.tpl=x&&x!==RC.TPL?{all:x}:{};save();drawPanel();toast('ذخیره شد')});
   r.querySelectorAll('[data-raun]').forEach(b=>b.addEventListener('click',()=>{const p=S.ret.people[b.dataset.raun];p.noMsg=false;p.badPhone=false;save();drawPanel();toast('به فهرست برگشت')}));
 }
 
