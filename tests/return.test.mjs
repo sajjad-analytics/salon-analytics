@@ -32,9 +32,33 @@ test('due day and last day by last service and number of visits', () => {
   assert.deepEqual([59, 60, 120, 121].map(d => at(d, 1, 'پدیکور')), ['before', 'due', 'due', 'after']);
 });
 
-test('service kind from the app labels: any pedicure-type service wins over gel; gel with thumb extension is gel', () => {
-  assert.equal(RC.kindOf(['ژل پا']), 'gel'); assert.equal(RC.kindOf(['ژل پا', 'کاشت شصت']), 'gel');
-  assert.equal(RC.kindOf(['ژل پا', 'پدیکور']), 'ped'); assert.equal(RC.kindOf(['پلاژن']), 'ped'); assert.equal(RC.kindOf(['ریمو']), 'ped');
+test('what the last foot service was, from the labels; work that is not on the feet counts as nothing', () => {
+  const w = (...l) => RC.whatOf(l);
+  assert.deepEqual([w('ژل پا'), w('ژل پا', 'کاشت شصت'), w('لاکژل پا'), w('ژل پا', 'ریمو')], ['gel', 'gel', 'gel', 'gel']);
+  assert.deepEqual([w('پدیکور'), w('پدیکور ترک عمیق'), w('پدیکور', 'پلاژن'), w('پدیکور', 'مانیکور')], ['ped', 'ped', 'ped', 'ped']);
+  assert.deepEqual([w('ژل پا', 'پدیکور'), w('پدیکورولاک ژل'), w('پدیکور', 'ژل پا', 'کاشت شصت')], ['both', 'both', 'both']);
+  assert.deepEqual([w('ارتونیل'), w('پلاژن'), w('ناخن تو گوشت'), w('تخلیه ناخن'), w('ژل پا', 'ناخن تو گوشت'), w('یک خدمت تازه'), w()], Array(7).fill('other'));
+  assert.deepEqual([w('مانیکور'), w('ریمو'), w('ریمو کاشت ناخن'), w('فروش کرم دست ساز'), w('لاک'), w('لاک ژل دست'), w('پلاژن دست'), w('لاین زانو'), w('ترمیم ناخن'), w('فیشیال صورت')], Array(10).fill(''));
+  assert.deepEqual([w('پلاژن دست و پا'), w('کاشت شصت پا'), w('لاک ژل پا')], ['other', 'other', 'gel']);
+  assert.equal(RC.kindOf(['ژل پا']), 'gel'); assert.equal(RC.kindOf(['ژل پا', 'پدیکور']), 'ped'); assert.equal(RC.kindOf(['ارتونیل']), 'ped');
+});
+
+test('a manicure or a cream does not restart the foot cycle; two services booked apart on one day are read together', () => {
+  const ret = seed([row(1, 50, 2, 'پدیکور')]);
+  const p = run(ret, [bk(ph(1), ago(3), 'done', ['other'])]).all[0];
+  assert.deepEqual([p.last, p.visits, p.what, p.why], [ago(50), 2, 'ped', 'due']);
+  assert.equal(run(RC.newRet(1), [bk(ph(5), ago(50), 'done', ['other'])]).all.length, 0, 'only non-foot work: nobody to remind');
+  for (const s of [['gel', 'ped'], ['ped', 'gel']]) assert.equal(run(RC.newRet(1), s.map(x => bk(ph(6), ago(50), 'done', [x]))).all[0].what, 'both');
+});
+
+test('a corrected list wins even with an earlier visit; a person with no foot service leaves the list but keeps group and answers', () => {
+  const ret = seed([row(1, 40, 3, 'ژل'), row(2, 40, 2, 'پدیکور', 'مقایسه'), row(3, 50, 2, 'پدیکور')]);
+  RC.setNoMsg(ret, {phone: ph(3)}, true);
+  RC.importList(ret, [{phone: ph(1), last: ago(70), visits: 1, kind: 'ped', what: 'both'}, {phone: ph(2), last: '', visits: 0, kind: 'ped', what: ''}, {phone: ph(3), last: ago(50), visits: 2, kind: 'ped', what: 'other'}, {phone: ph(4), last: '', visits: 0}].map(x => Object.assign({name: '', alts: [], note: ''}, x)), 2, true);
+  const v = run(ret), by = i => v.all.find(p => p.phone === ph(i));
+  assert.deepEqual([by(1).last, by(1).visits, by(1).what, by(1).why], [ago(70), 1, 'both', 'due']);
+  assert.equal(by(2), undefined); assert.equal(by(3).why, 'nomsg'); assert.equal(ret.people[ph(4)], undefined);
+  const back = run(ret, [bk(ph(2), ago(36), 'done', ['gel'])]).all.find(p => p.phone === ph(2)); assert.deepEqual([back.what, back.visits, back.why], ['gel', 1, 'hold']);
 });
 
 test('a new «انجام شد» restarts the cycle by itself: last visit, count and service move forward', () => {
@@ -145,15 +169,20 @@ test('importing again refreshes visits and never loses answers, sends or groups'
 test('list file: missing columns, bad rows and repeated numbers are reported, not guessed', () => {
   assert.deepEqual(RC.readRows([['نام مشتری', 'آخرین مراجعه (شمسی)']]).missing, ['شماره تلفن', 'تعداد مراجعه', 'گروه خدمت']);
   const r = RC.readRows([HEAD, row(1, 40, 2, 'ژل'), row(1, 50, 2, 'ژل'), [3, 'ب', '', jal(ago(5)), '', 1, 'ژل', '', ''], [4, 'پ', ph(4), '', 'نامعلوم', 1, 'ژل', '', ''], [5, 'ت', ph(5), '', jal(ago(5)), 1, 'رنگ', '', '']]);
+  assert.deepEqual(['ژل', 'پدیکور', 'پدیکور و ژل', 'درمانی'].map(k => RC.readRows([HEAD, row(1, 40, 2, k)]).people[0]).map(p => [p.kind, p.what]), [['gel', 'gel'], ['ped', 'ped'], ['ped', 'both'], ['ped', 'other']]);
   assert.equal(r.people.length, 1); assert.equal(r.dupes.length, 1); assert.deepEqual(r.errors.map(e => e.line), [4, 5, 6]);
 });
 
-test('message text: name, salon and free days; no name leaves a clean greeting', () => {
+test('one message text: it names the last foot service and the time since; no name leaves a clean greeting', () => {
   const ret = RC.newRet(1); ret.settings.salon = 'نمونه';
-  const m = p => RC.message(ret, Object.assign({name: 'خانم سارا آزمون', kind: 'ped', visits: 3}, p), ['شنبه', 'یکشنبه']);
-  assert.ok(m({}).startsWith('سلام سارا جان،')); assert.ok(m({}).includes('شنبه و یکشنبه')); assert.ok(m({}).includes('«نه»'));
-  assert.ok(m({visits: 1}).includes('سالن نمونه')); assert.ok(m({kind: 'gel'}).includes('ژل'));
-  assert.ok(m({name: ''}).startsWith('سلام، ')); assert.ok(!/\[/.test(m({}) + m({visits: 1}) + m({kind: 'gel'}) + m({name: ''})));
+  const m = p => RC.message(ret, Object.assign({name: 'خانم سارا آزمون', kind: 'ped', what: 'ped', d: 61, visits: 3}, p), ['شنبه', 'یکشنبه']);
+  assert.equal(m({}), 'سلام سارا جان، مژگانم، پدیکوریست سالن نمونه. تقویمم رو نگاه می‌کردم، دیدم دو ماه از پدیکورت گذشته و وقتشه. شنبه و یکشنبه وقت دارم، خواستی بگو برات نگه دارم. اگه پیام نمی‌خوای، بنویس «پیام نده».');
+  assert.ok(m({kind: 'gel', what: 'gel', d: 35}).includes('بیشتر از یه ماه از ژل پات گذشته')); assert.ok(m({what: 'both'}).includes('از پدیکور و ژل پات گذشته'));
+  assert.ok(m({what: 'other'}).includes('از آخرین مراجعه‌ت گذشته')); assert.ok(m({kind: 'gel', what: undefined}).includes('از ژل پات'), 'a list imported before this version');
+  assert.ok(m({name: ''}).startsWith('سلام، ')); for (const w of ['gel', 'ped', 'both', 'other']) assert.ok(!/\[|undefined/.test(m({what: w})));
+  assert.deepEqual([34, 44, 45, 59, 60, 74, 75, 89, 90, 104, 105, 120].map(RC.agoOf), ['بیشتر از یه ماه', 'بیشتر از یه ماه', 'یه ماه و نیم', 'یه ماه و نیم', 'دو ماه', 'دو ماه', 'دو ماه و نیم', 'دو ماه و نیم', 'سه ماه', 'سه ماه', 'بیشتر از سه ماه', 'بیشتر از سه ماه']);
+  ret.settings.tpl = {gel: 'متن قدیمی', ped1: 'متن قدیمی', ped2: 'متن قدیمی'}; assert.ok(!m({}).includes('قدیمی'), 'the three texts of the last version are not used any more');
+  ret.settings.tpl = {all: 'سلام [نام]'}; assert.equal(m({}), 'سلام سارا');
 });
 
 test('unusual amount: compared with the same services in the app; quiet when there is nothing to compare', () => {

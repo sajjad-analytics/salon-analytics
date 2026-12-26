@@ -44,3 +44,10 @@ test('the return list comes with it, and answers already given stay', () => {
   RC.setNoMsg(s.ret, p, true); s.ret.settings.salon = 'دیگر'; FX.apply(s, f, T, 10);
   assert.equal(s.ret.people[p.phone].noMsg, true); assert.equal(s.ret.settings.salon, 'دیگر');
 });
+test('a newer corrected list replaces visits; opening the older file again does not bring the old ones back', () => {
+  const p = x => Object.assign({phone: '09120000001', name: 'ساختگی', alts: [], last: '2026-11-20', visits: 3, kind: 'ped', hold: false, note: ''}, x), s = state();
+  const old = fix({ret: {people: [p()], salon: 'نمونه'}}), neu = fix({ret: {v: 2, replace: true, people: [p({last: '2026-10-20', visits: 1, kind: 'gel', what: 'gel'})]}});
+  assert.equal(FX.apply(s, old, T, 9).list, true); assert.equal(FX.apply(s, neu, T, 10).list, true);
+  const got = () => { const x = s.ret.people['09120000001']; return [x.last, x.visits, x.kind, x.what] };
+  assert.deepEqual(got(), ['2026-10-20', 1, 'gel', 'gel']); assert.equal(FX.apply(s, old, T, 11).list, false); assert.deepEqual(got(), ['2026-10-20', 1, 'gel', 'gel']);
+});
